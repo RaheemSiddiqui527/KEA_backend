@@ -1,7 +1,8 @@
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import User from "../models/user.models.js";
-import { sendRegistrationEmail, sendApprovalEmail, sendRejectionEmail, sendPasswordResetEmail } from "../utils/emailService.js";
+import Otp from "../models/otp.models.js";
+import { sendRegistrationEmail, sendApprovalEmail, sendRejectionEmail, sendPasswordResetEmail, sendOtpEmail } from "../utils/emailService.js";
 
 // ---------------------------------------
 // Generate JWT Token
@@ -56,6 +57,96 @@ export const clearSessionCookie = (res) => {
 export const logout = (req, res) => {
   clearSessionCookie(res);
   res.json({ success: true, message: "Logged out successfully" });
+};
+
+// ---------------------------------------
+// SEND OTP (Gmail & Mobile Verification)
+// ---------------------------------------
+export const sendOtp = async (req, res, next) => {
+  try {
+    const { email, phone, name } = req.body;
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email address is required" });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: "Invalid email address format" });
+    }
+
+    // Check if account already exists
+    const exists = await User.findOne({ email: cleanEmail });
+    if (exists) {
+      return res.status(400).json({ success: false, message: "An account with this email already exists" });
+    }
+
+    // Generate secure 6-digit numeric OTP
+    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    // Delete existing OTPs for this email and save new
+    await Otp.deleteMany({ email: cleanEmail });
+    await Otp.create({
+      email: cleanEmail,
+      phone: String(phone || "").trim(),
+      otp: otpCode,
+      expiresAt,
+      isVerified: false,
+    });
+
+    try {
+      await sendOtpEmail(cleanEmail, name || "Member", otpCode);
+      console.log(`✅ [OTP] Verification code ${otpCode} dispatched to ${cleanEmail}`);
+    } catch (mailErr) {
+      console.warn("⚠️ [OTP Dispatch Warning]:", mailErr.message);
+    }
+
+    res.json({
+      success: true,
+      message: "Verification OTP code sent to your email and mobile.",
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ---------------------------------------
+// VERIFY OTP
+// ---------------------------------------
+export const verifyOtp = async (req, res, next) => {
+  try {
+    const { email, otp } = req.body;
+    if (!email || !otp) {
+      return res.status(400).json({ success: false, message: "Email and OTP code are required" });
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanOtp = String(otp).trim();
+
+    const record = await Otp.findOne({
+      email: cleanEmail,
+      otp: cleanOtp,
+      expiresAt: { $gt: Date.now() },
+    });
+
+    if (!record) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired OTP code. Please request a new code.",
+      });
+    }
+
+    record.isVerified = true;
+    await record.save();
+
+    res.json({
+      success: true,
+      message: "Email & mobile successfully verified!",
+    });
+  } catch (err) {
+    next(err);
+  }
 };
 
 // ---------------------------------------

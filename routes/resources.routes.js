@@ -26,12 +26,12 @@ router.post('/admin', auth, createResource);
 router.put('/admin/:id', auth, upload.single('file'), updateResource);
 router.delete('/admin/:id', auth, deleteResource);
 
-// ================= VIEW & DOWNLOAD (Protected - Members & Admins Only) =================
-router.get('/:id/view', auth, viewResource);
-router.get('/:id/download', auth, downloadResource);
+// ================= VIEW & DOWNLOAD =================
+router.get('/:id/view', optionalAuth, viewResource);
+router.get('/:id/download', optionalAuth, downloadResource);
 
 // ================= CRUD =================
-router.get('/:id', auth, getResourceById);
+router.get('/:id', optionalAuth, getResourceById);
 router.post('/', auth, createResource); // external links
 router.post('/upload', auth, upload.any(), uploadResource); // files upload (supports single or multiple)
 router.put('/:id', auth, upload.single('file'), updateResource);

@@ -10,7 +10,9 @@ import {
   adminLogin,
   resendVerificationEmail,
   verifyEmail,
-  logout
+  logout,
+  sendOtp,
+  verifyOtp
 } from "../controllers/auth.controller.js";
 
 const router = express.Router();
@@ -45,6 +47,8 @@ const forgotPasswordLimiter = rateLimit({
 });
 
 router.post("/register", register);
+router.post("/send-otp", sendOtp);
+router.post("/verify-otp", verifyOtp);
 router.post("/login", loginLimiter, login);
 router.post("/forgot-password", forgotPasswordLimiter, forgotPassword);
 router.get("/reset-password/:token", verifyResetToken);

@@ -7,6 +7,28 @@ import { sendEventRegistrationEmail, sendEventApprovalEmail } from '../utils/ema
 // Create event
 export const createEvent = async (req, res) => {
   try {
+    const { startDate, endDate, title } = req.body;
+
+    if (!startDate || !endDate) {
+      return res.status(400).json({ message: 'Both start date and end date are required' });
+    }
+
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+      return res.status(400).json({ message: 'Invalid start or end date format' });
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (start < today) {
+      return res.status(400).json({ message: 'Event start date cannot be in the past' });
+    }
+
+    if (end < start) {
+      return res.status(400).json({ message: 'Event end date must be on or after the start date' });
+    }
+
     const eventData = {
       ...req.body,
       organizer: req.user._id,
