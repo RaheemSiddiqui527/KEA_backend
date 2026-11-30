@@ -52,6 +52,10 @@ const UserSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    originalEmail: {
+      type: String,
+      trim: true,
+    },
     password: { type: String, required: true },
 
     role: {

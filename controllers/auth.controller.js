@@ -109,7 +109,9 @@ export const register = async (req, res, next) => {
       }
     }
 
-    const exists = await User.findOne({ email });
+    const cleanEmail = String(email).trim().toLowerCase();
+    const rawEmail = String(email).trim();
+    const exists = await User.findOne({ email: cleanEmail });
     if (exists)
       return res.status(400).json({ message: "Email already in use" });
 
@@ -126,7 +128,8 @@ export const register = async (req, res, next) => {
       emailVerificationToken,
       emailVerificationExpires,
       name,
-      email,
+      email: cleanEmail,
+      originalEmail: rawEmail,
       password,
       role: role || "user",
       profile: {
@@ -203,14 +206,17 @@ export const adminRegister = async (req, res, next) => {
     }
 
     // 3️⃣ Check duplicate
-    const exists = await User.findOne({ email });
+    const cleanEmail = String(email).trim().toLowerCase();
+    const rawEmail = String(email).trim();
+    const exists = await User.findOne({ email: cleanEmail });
     if (exists)
       return res.status(400).json({ message: "Email already in use" });
 
     // 4️⃣ Create admin user — role always 'admin', membershipStatus 'approved'
     const user = await User.create({
       name,
-      email,
+      email: cleanEmail,
+      originalEmail: rawEmail,
       password,
       role: "admin",
       profile: {
@@ -262,11 +268,20 @@ export const login = async (req, res, next) => {
     if (!email || !password)
       return res.status(400).json({ message: "Missing credentials" });
 
-    const cleanEmail = String(email).trim().toLowerCase();
+    const rawEmail = String(email).trim();
+    const cleanEmail = rawEmail.toLowerCase();
     const user = await User.findOne({ email: cleanEmail });
     if (!user) {
       await new Promise(r => setTimeout(r, 200));
       return res.status(401).json({ message: "Invalid credentials" });
+    }
+
+    // Exact letter match check: first letter and all letters must match exact registered casing
+    const registeredEmail = user.originalEmail || user.email;
+    if (rawEmail !== registeredEmail) {
+      return res.status(401).json({
+        message: "Email letter casing does not match. Please enter the exact email used during registration."
+      });
     }
 
     // 🔒 Account lockout check
@@ -335,11 +350,20 @@ export const adminLogin = async (req, res, next) => {
     if (!email || !password)
       return res.status(400).json({ message: "Missing credentials" });
 
-    const cleanEmail = String(email).trim().toLowerCase();
+    const rawEmail = String(email).trim();
+    const cleanEmail = rawEmail.toLowerCase();
     const user = await User.findOne({ email: cleanEmail });
     if (!user) {
       await new Promise(r => setTimeout(r, 200));
       return res.status(401).json({ message: "Invalid credentials" });
+    }
+
+    // Exact letter match check: first letter and all letters must match exact registered casing
+    const registeredEmail = user.originalEmail || user.email;
+    if (rawEmail !== registeredEmail) {
+      return res.status(401).json({
+        message: "Email letter casing does not match. Please enter the exact email used during registration."
+      });
     }
 
     // 🔒 Account lockout check
@@ -411,10 +435,9 @@ export const forgotPassword = async (req, res, next) => {
     const escapedEmail = cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const user = await User.findOne({ email: { $regex: new RegExp(`^${escapedEmail}$`, 'i') } });
     if (!user) {
-      // Security fix (Anti-User Enumeration): Always return the same generic response
       return res.status(200).json({
-        success: true,
-        message: "If an account exists with this email, password reset instructions will be sent.",
+        success: false,
+        message: "Email not matched with our records. Please check your email or register.",
       });
     }
 
