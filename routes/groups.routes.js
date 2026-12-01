@@ -1,9 +1,11 @@
 import express from 'express';
-import { auth } from '../middleware/auth.middleware.js';
+import { auth, optionalAuth } from '../middleware/auth.middleware.js';
 import {
- listGroups,
+  listGroups,
   getGroup,
   createGroup,
+  getMySubmittedGroups,
+  resubmitGroup,
   joinGroup,
   leaveGroup,
   createPost,
@@ -17,14 +19,15 @@ import {
 
 const router = express.Router();
 
-// Public routes
+// Public & user routes
 router.get('/categories/stats', getCategoryStats);
+router.get('/my-submissions', auth, getMySubmittedGroups);
 router.get('/', listGroups);
-router.get('/:id', getGroup);
-router.get('/:id', auth, getGroup);
+router.get('/:id', optionalAuth, getGroup);
 
 // Protected routes
 router.post('/', auth, createGroup);
+router.put('/:id/resubmit', auth, resubmitGroup);
 router.post('/:id/join', auth, joinGroup);
 router.post('/:id/leave', auth, leaveGroup);
 router.get('/:id/requests', auth, getPendingRequests);

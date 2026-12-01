@@ -11,7 +11,13 @@ const notificationSchema = new mongoose.Schema({
   // Type of notification
   type: {
     type: String,
-    enum: ['member', 'job', 'blog', 'event', 'system', 'success', 'info', 'warning', 'error'],
+    enum: [
+      'member', 'job', 'blog', 'event', 'mentor', 'group', 'forum', 'resource', 'gallery',
+      'resubmission_requested', 'resubmitted',
+      'event_request', 'event_approved', 'event_rejected',
+      'group_join_request', 'group_approved',
+      'system', 'success', 'info', 'warning', 'error'
+    ],
     required: true
   },
   
@@ -36,7 +42,12 @@ const notificationSchema = new mongoose.Schema({
   // Model name for the related entity
   relatedModel: {
     type: String,
-    enum: ['User', 'Job', 'Blog', 'Event', null]
+    enum: ['User', 'Job', 'Blog', 'Event', 'Mentor', 'Group', 'Thread', 'Resource', 'Gallery', null]
+  },
+
+  // Optional structured metadata (e.g., adminComment, route link)
+  metadata: {
+    type: mongoose.Schema.Types.Mixed,
   },
   
   // Read status

@@ -16,16 +16,21 @@ import SavedJob from "../models/savedJob.models.js";
 import EventRegistration from "../models/EventRegistration.models.js";
 import Resume from "../models/resume.models.js";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import fs from "fs";
 import path from "path";
 import { 
   sendRegistrationEmail, 
   sendApprovalEmail, 
   sendRejectionEmail,
+  sendMemberResubmissionEmail,
   sendContentApprovalEmail,
   sendContentRejectionEmail,
+  sendContentResubmissionEmail,
   sendTestEmail as sendResendTestEmail
 } from "../utils/emailService.js";
+import { createUserNotification } from "../utils/createNotification.js";
+import { validateRequiredComment, recordSubmissionHistory } from "../utils/submissionReview.js";
 
 
 const dashboardStats = async (req, res, next) => {
@@ -415,6 +420,8 @@ const getAllMembers = async (req, res, next) => {
         query.membershipStatus = { $in: ["active", "approved"] };
       } else if (status === "rejected" || status === "inactive") {
         query.membershipStatus = { $in: ["inactive", "rejected"] };
+      } else if (status === "resubmission_requested") {
+        query.membershipStatus = "resubmission_requested";
       }
     }
 
@@ -439,13 +446,13 @@ const getAllMembers = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .select("name email role memberId membershipStatus profile createdAt")
+      .select("name email role memberId membershipStatus profile createdAt adminComment rejectionReason resubmissionCount reviewedAt resubmittedAt submissionHistory")
       .lean();
 
     const countPromise = User.countDocuments(query);
 
     let members, totalFiltered;
-    let total = 0, pending = 0, approved = 0, rejected = 0;
+    let total = 0, pending = 0, approved = 0, rejected = 0, resubmissionRequested = 0;
 
     if (skipStats) {
       [members, totalFiltered] = await Promise.all([queryPromise, countPromise]);
@@ -454,7 +461,8 @@ const getAllMembers = async (req, res, next) => {
         User.countDocuments(),
         User.countDocuments({ membershipStatus: "pending" }),
         User.countDocuments({ membershipStatus: { $in: ["active", "approved"] } }),
-        User.countDocuments({ membershipStatus: { $in: ["inactive", "rejected"] } })
+        User.countDocuments({ membershipStatus: { $in: ["inactive", "rejected"] } }),
+        User.countDocuments({ membershipStatus: "resubmission_requested" })
       ]);
       const [membersResult, totalFilteredResult, statsResult] = await Promise.all([
         queryPromise,
@@ -463,7 +471,7 @@ const getAllMembers = async (req, res, next) => {
       ]);
       members = membersResult;
       totalFiltered = totalFilteredResult;
-      [total, pending, approved, rejected] = statsResult;
+      [total, pending, approved, rejected, resubmissionRequested] = statsResult;
     }
 
     // 3. Return response in paginated format
@@ -479,7 +487,8 @@ const getAllMembers = async (req, res, next) => {
         total,
         pending,
         approved,
-        rejected
+        rejected,
+        resubmissionRequested
       }
     });
   } catch (err) {
@@ -499,17 +508,24 @@ const pendingMembers = async (req, res, next) => {
  const approveMember = async (req, res, next) => {
   try {
     const { id } = req.params;
-
-    // Find user and update membership status to 'active'
-    const member = await User.findByIdAndUpdate(
-      id,
-      { membershipStatus: 'active' },
-      { new: true }
-    ).select('-password'); // Don't return password
+    const member = await User.findById(id).select('-password');
 
     if (!member) {
       return res.status(404).json({ message: 'Member not found' });
     }
+
+    if (member.membershipStatus === 'resubmission_requested') {
+      return res.status(400).json({ message: 'Cannot approve while awaiting member resubmission.' });
+    }
+
+    member.membershipStatus = 'active';
+    recordSubmissionHistory(member, {
+      action: 'approved',
+      status: 'active',
+      comment: req.body?.comment || 'Membership approved by admin',
+      user: req.user,
+    });
+    await member.save({ validateBeforeSave: false });
 
     // Send approval email
     try {
@@ -517,7 +533,6 @@ const pendingMembers = async (req, res, next) => {
       console.log('✅ Approval email sent to:', member.email);
     } catch (emailError) {
       console.error('❌ Failed to send approval email:', emailError);
-      // Don't fail approval if email fails - just log it
     }
 
     res.json(member);
@@ -534,35 +549,111 @@ const pendingMembers = async (req, res, next) => {
 const rejectMember = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { reason } = req.body; // Optional rejection reason
+    const { reason, comment } = req.body || {};
+    const finalReason = reason || comment || '';
 
-    // Find user and update membership status to 'inactive'
-    const member = await User.findByIdAndUpdate(
-      id,
-      { 
-        membershipStatus: 'inactive',
-        rejectionReason: reason || '' // Save rejection reason if provided
-      },
-      { new: true }
-    ).select('-password');
-
+    const member = await User.findById(id).select('-password');
     if (!member) {
       return res.status(404).json({ message: 'Member not found' });
     }
 
+    member.membershipStatus = 'inactive';
+    member.rejectionReason = finalReason;
+    recordSubmissionHistory(member, {
+      action: 'rejected',
+      status: 'rejected',
+      comment: finalReason || 'Membership rejected by admin',
+      user: req.user,
+    });
+    await member.save({ validateBeforeSave: false });
+
     // Send rejection email with reason
     try {
-      await sendRejectionEmail(member.email, member.name, reason);
+      await sendRejectionEmail(member.email, member.name, finalReason);
       console.log('✅ Rejection email sent to:', member.email);
     } catch (emailError) {
       console.error('❌ Failed to send rejection email:', emailError);
-      // Don't fail rejection if email fails
     }
 
     res.json(member);
 
   } catch (err) {
     console.error('Error rejecting member:', err);
+    next(err);
+  }
+};
+
+// ---------------------------------------
+// REQUEST RESUBMISSION FOR MEMBER
+// ---------------------------------------
+const resubmitMember = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const member = await User.findById(id).select('-password');
+    if (!member) {
+      return res.status(404).json({ message: 'Member not found' });
+    }
+
+    if (member.membershipStatus !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when member status is "${member.membershipStatus}"`
+      });
+    }
+
+    const initialSnap = {
+      name: member.name,
+      email: member.email,
+      phone: member.profile?.phone || '',
+      location: member.profile?.location || '',
+      category: member.profile?.category || '',
+      headline: member.profile?.headline || '',
+      company: member.profile?.company || '',
+      position: member.profile?.position || '',
+    };
+
+    member.membershipStatus = 'resubmission_requested';
+    recordSubmissionHistory(member, {
+      action: 'resubmission_requested',
+      status: 'resubmission_requested',
+      comment,
+      user: req.user,
+      initialSnapshot: initialSnap,
+    });
+    await member.save({ validateBeforeSave: false });
+
+    const resubmitToken = jwt.sign(
+      { id: member._id, purpose: 'member_resubmit' },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const resubmitUrl = `${frontendUrl}/resubmit-registration?token=${encodeURIComponent(resubmitToken)}`;
+
+    try {
+      await sendMemberResubmissionEmail(member.email, member.name, comment, resubmitUrl);
+      await createUserNotification({
+        userId: member._id,
+        type: 'resubmission_requested',
+        title: 'Membership Resubmission Requested',
+        message: `Admin requested corrections on your membership application: "${comment}"`,
+        relatedId: member._id,
+        relatedModel: 'User',
+        priority: 'high',
+        metadata: { adminComment: comment, link: `/resubmit-registration?token=${resubmitToken}` }
+      });
+    } catch (notifyErr) {
+      console.warn('⚠️ Member resubmission notify warning:', notifyErr.message);
+    }
+
+    res.json(member);
+  } catch (err) {
+    console.error('Error requesting member resubmission:', err);
     next(err);
   }
 };
@@ -665,17 +756,34 @@ const pendingJobs = async (req, res, next) => {
 
 const approveJob = async (req, res, next) => {
   try {
-    const job = await Job.findByIdAndUpdate(
-      req.params.id,
-      { status: "approved" },
-      { new: true }
-    ).populate("postedBy", "name email phone profile memberId role");
+    const job = await Job.findById(req.params.id).populate("postedBy", "name email phone profile memberId role");
     if (!job) return res.status(404).json({ message: "Job not found" });
-    
+
+    if (job.status === "resubmission_requested") {
+      return res.status(400).json({ message: "Cannot approve while awaiting user resubmission." });
+    }
+
+    job.status = "approved";
+    recordSubmissionHistory(job, {
+      action: "approved",
+      status: "approved",
+      comment: req.body?.comment || "Job posting approved by admin",
+      user: req.user,
+    });
+    await job.save();
+
     // Send approval email
     try {
       if (job.postedBy && job.postedBy.email) {
         await sendContentApprovalEmail(job.postedBy.email, job.postedBy.name, 'Job Posting', job.title);
+        await createUserNotification({
+          userId: job.postedBy._id,
+          type: 'success',
+          title: 'Job Approved',
+          message: `Your job posting "${job.title}" has been approved and is now live.`,
+          relatedId: job._id,
+          relatedModel: 'Job'
+        });
       }
     } catch (err) {
       console.error("Error sending job approval email:", err);
@@ -689,20 +797,100 @@ const approveJob = async (req, res, next) => {
 
 const rejectJob = async (req, res, next) => {
   try {
-    const job = await Job.findByIdAndUpdate(
-      req.params.id,
-      { status: "rejected" },
-      { new: true }
-    ).populate("postedBy", "name email phone profile memberId role");
+    const job = await Job.findById(req.params.id).populate("postedBy", "name email phone profile memberId role");
     if (!job) return res.status(404).json({ message: "Job not found" });
+
+    const reason = req.body?.reason || req.body?.comment || "";
+    job.status = "rejected";
+    if (reason) job.rejectionReason = reason;
+    recordSubmissionHistory(job, {
+      action: "rejected",
+      status: "rejected",
+      comment: reason || "Job posting rejected by admin",
+      user: req.user,
+    });
+    await job.save();
 
     // Send rejection email
     try {
       if (job.postedBy && job.postedBy.email) {
-        await sendContentRejectionEmail(job.postedBy.email, job.postedBy.name, 'Job Posting', job.title);
+        await sendContentRejectionEmail(job.postedBy.email, job.postedBy.name, 'Job Posting', job.title, reason);
+        await createUserNotification({
+          userId: job.postedBy._id,
+          type: 'error',
+          title: 'Job Rejected',
+          message: `Your job posting "${job.title}" was rejected.${reason ? ` Reason: ${reason}` : ''}`,
+          relatedId: job._id,
+          relatedModel: 'Job'
+        });
       }
     } catch (err) {
       console.error("Error sending job rejection email:", err);
+    }
+
+    res.json(job);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resubmitJob = async (req, res, next) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const job = await Job.findById(req.params.id).populate("postedBy", "name email phone profile memberId role");
+    if (!job) return res.status(404).json({ message: "Job not found" });
+
+    if (job.status !== "pending") {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when job status is "${job.status}"`
+      });
+    }
+
+    job.status = "resubmission_requested";
+    recordSubmissionHistory(job, {
+      action: "resubmission_requested",
+      status: "resubmission_requested",
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        type: job.type,
+        description: job.description,
+      },
+    });
+    await job.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (job.postedBy && job.postedBy.email) {
+        await sendContentResubmissionEmail(
+          job.postedBy.email,
+          job.postedBy.name,
+          "Job Posting",
+          job.title,
+          comment,
+          `${frontendUrl}/dashboard/Jobs`
+        );
+        await createUserNotification({
+          userId: job.postedBy._id,
+          type: "resubmission_requested",
+          title: "Job Resubmission Requested",
+          message: `Admin requested changes on job "${job.title}": "${comment}"`,
+          relatedId: job._id,
+          relatedModel: "Job",
+          priority: "high",
+          metadata: { adminComment: comment, link: "/dashboard/Jobs" }
+        });
+      }
+    } catch (err) {
+      console.error("Error sending job resubmission notification:", err);
     }
 
     res.json(job);
@@ -822,17 +1010,34 @@ const pendingBlogs = async (req, res, next) => {
 
 const approveBlog = async (req, res, next) => {
   try {
-    const blog = await Blog.findByIdAndUpdate(
-      req.params.id,
-      { status: "published" },
-      { new: true }
-    ).populate("author", "name email");
+    const blog = await Blog.findById(req.params.id).populate("author", "name email");
     if (!blog) return res.status(404).json({ message: "Blog not found" });
+
+    if (blog.status === "resubmission_requested") {
+      return res.status(400).json({ message: "Cannot approve while awaiting author resubmission." });
+    }
+
+    blog.status = "published";
+    recordSubmissionHistory(blog, {
+      action: "approved",
+      status: "published",
+      comment: req.body?.comment || "Blog article approved and published",
+      user: req.user,
+    });
+    await blog.save();
 
     // Send approval email
     try {
       if (blog.author && blog.author.email) {
         await sendContentApprovalEmail(blog.author.email, blog.author.name, 'Blog Post', blog.title);
+        await createUserNotification({
+          userId: blog.author._id,
+          type: 'success',
+          title: 'Blog Approved',
+          message: `Your blog article "${blog.title}" has been approved and published.`,
+          relatedId: blog._id,
+          relatedModel: 'Blog'
+        });
       }
     } catch (err) {
       console.error("Error sending blog approval email:", err);
@@ -846,20 +1051,98 @@ const approveBlog = async (req, res, next) => {
 
 const rejectBlog = async (req, res, next) => {
   try {
-    const blog = await Blog.findByIdAndUpdate(
-      req.params.id,
-      { status: "rejected" },
-      { new: true }
-    ).populate("author", "name email");
+    const blog = await Blog.findById(req.params.id).populate("author", "name email");
     if (!blog) return res.status(404).json({ message: "Blog not found" });
+
+    const reason = req.body?.reason || req.body?.comment || "";
+    blog.status = "rejected";
+    if (reason) blog.rejectionReason = reason;
+    recordSubmissionHistory(blog, {
+      action: "rejected",
+      status: "rejected",
+      comment: reason || "Blog article rejected by admin",
+      user: req.user,
+    });
+    await blog.save();
 
     // Send rejection email
     try {
       if (blog.author && blog.author.email) {
-        await sendContentRejectionEmail(blog.author.email, blog.author.name, 'Blog Post', blog.title);
+        await sendContentRejectionEmail(blog.author.email, blog.author.name, 'Blog Post', blog.title, reason);
+        await createUserNotification({
+          userId: blog.author._id,
+          type: 'error',
+          title: 'Blog Rejected',
+          message: `Your blog article "${blog.title}" was rejected.${reason ? ` Reason: ${reason}` : ''}`,
+          relatedId: blog._id,
+          relatedModel: 'Blog'
+        });
       }
     } catch (err) {
       console.error("Error sending blog rejection email:", err);
+    }
+
+    res.json(blog);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resubmitBlog = async (req, res, next) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const blog = await Blog.findById(req.params.id).populate("author", "name email");
+    if (!blog) return res.status(404).json({ message: "Blog not found" });
+
+    if (blog.status !== "pending") {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when blog status is "${blog.status}"`
+      });
+    }
+
+    blog.status = "resubmission_requested";
+    recordSubmissionHistory(blog, {
+      action: "resubmission_requested",
+      status: "resubmission_requested",
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        title: blog.title,
+        category: blog.category,
+        excerpt: blog.excerpt || "",
+      },
+    });
+    await blog.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (blog.author && blog.author.email) {
+        await sendContentResubmissionEmail(
+          blog.author.email,
+          blog.author.name,
+          "Blog Article",
+          blog.title,
+          comment,
+          `${frontendUrl}/dashboard/blogs`
+        );
+        await createUserNotification({
+          userId: blog.author._id,
+          type: "resubmission_requested",
+          title: "Blog Resubmission Requested",
+          message: `Admin requested corrections on "${blog.title}": "${comment}"`,
+          relatedId: blog._id,
+          relatedModel: "Blog",
+          priority: "high",
+          metadata: { adminComment: comment, link: "/dashboard/blogs" }
+        });
+      }
+    } catch (err) {
+      console.error("Error sending blog resubmission notification:", err);
     }
 
     res.json(blog);
@@ -916,12 +1199,38 @@ const pendingEvents = async (req, res, next) => {
 
 const approveEvent = async (req, res, next) => {
   try {
-    const ev = await Event.findByIdAndUpdate(
-      req.params.id,
-      { status: "approved" },
-      { new: true }
-    ).populate("organizer", "name email");
+    const ev = await Event.findById(req.params.id).populate("organizer", "name email");
     if (!ev) return res.status(404).json({ message: "Event not found" });
+
+    if (ev.status === "resubmission_requested") {
+      return res.status(400).json({ message: "Cannot approve while awaiting organizer resubmission." });
+    }
+
+    ev.status = "approved";
+    recordSubmissionHistory(ev, {
+      action: "approved",
+      status: "approved",
+      comment: req.body?.comment || "Event approved by admin",
+      user: req.user,
+    });
+    await ev.save();
+
+    try {
+      if (ev.organizer && ev.organizer.email) {
+        await sendContentApprovalEmail(ev.organizer.email, ev.organizer.name, "Event", ev.title);
+        await createUserNotification({
+          userId: ev.organizer._id,
+          type: "success",
+          title: "Event Approved",
+          message: `Your event "${ev.title}" has been approved and is now live.`,
+          relatedId: ev._id,
+          relatedModel: "Event"
+        });
+      }
+    } catch (e) {
+      console.warn("Event approval notify warning:", e.message);
+    }
+
     res.json(ev);
   } catch (err) {
     next(err);
@@ -930,12 +1239,101 @@ const approveEvent = async (req, res, next) => {
 
 const rejectEvent = async (req, res, next) => {
   try {
-    const ev = await Event.findByIdAndUpdate(
-      req.params.id,
-      { status: "cancelled" },
-      { new: true }
-    ).populate("organizer", "name email");
+    const ev = await Event.findById(req.params.id).populate("organizer", "name email");
     if (!ev) return res.status(404).json({ message: "Event not found" });
+
+    const reason = req.body?.reason || req.body?.comment || "";
+    ev.status = "cancelled";
+    if (reason) ev.rejectionReason = reason;
+    recordSubmissionHistory(ev, {
+      action: "rejected",
+      status: "rejected",
+      comment: reason || "Event rejected by admin",
+      user: req.user,
+    });
+    await ev.save();
+
+    try {
+      if (ev.organizer && ev.organizer.email) {
+        await sendContentRejectionEmail(ev.organizer.email, ev.organizer.name, "Event", ev.title, reason);
+        await createUserNotification({
+          userId: ev.organizer._id,
+          type: "error",
+          title: "Event Rejected",
+          message: `Your event "${ev.title}" was rejected.${reason ? ` Reason: ${reason}` : ""}`,
+          relatedId: ev._id,
+          relatedModel: "Event"
+        });
+      }
+    } catch (e) {
+      console.warn("Event rejection notify warning:", e.message);
+    }
+
+    res.json(ev);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resubmitEvent = async (req, res, next) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const ev = await Event.findById(req.params.id).populate("organizer", "name email");
+    if (!ev) return res.status(404).json({ message: "Event not found" });
+
+    if (ev.status !== "pending") {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when event status is "${ev.status}"`
+      });
+    }
+
+    ev.status = "resubmission_requested";
+    recordSubmissionHistory(ev, {
+      action: "resubmission_requested",
+      status: "resubmission_requested",
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        title: ev.title,
+        venue: ev.venue,
+        eventType: ev.eventType,
+        startDate: ev.startDate,
+        endDate: ev.endDate,
+      },
+    });
+    await ev.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (ev.organizer && ev.organizer.email) {
+        await sendContentResubmissionEmail(
+          ev.organizer.email,
+          ev.organizer.name,
+          "Event",
+          ev.title,
+          comment,
+          `${frontendUrl}/dashboard/events`
+        );
+        await createUserNotification({
+          userId: ev.organizer._id,
+          type: "resubmission_requested",
+          title: "Event Resubmission Requested",
+          message: `Admin requested changes on event "${ev.title}": "${comment}"`,
+          relatedId: ev._id,
+          relatedModel: "Event",
+          priority: "high",
+          metadata: { adminComment: comment, link: "/dashboard/events" }
+        });
+      }
+    } catch (e) {
+      console.warn("Event resubmission notify warning:", e.message);
+    }
+
     res.json(ev);
   } catch (err) {
     next(err);
@@ -971,6 +1369,11 @@ const getAllGallery = async (req, res, next) => {
       query.isApproved = true;
     } else if (status === 'pending') {
       query.isApproved = false;
+      query.status = { $nin: ['resubmission_requested', 'rejected'] };
+    } else if (status === 'resubmission_requested') {
+      query.status = 'resubmission_requested';
+    } else if (status === 'rejected') {
+      query.status = 'rejected';
     }
 
     if (search) {
@@ -1018,24 +1421,107 @@ const pendingGallery = async (req, res, next) => {
 
 const approveGallery = async (req, res, next) => {
   try {
-    const item = await Gallery.findByIdAndUpdate(
-      req.params.id,
-      { isApproved: true },
-      { new: true, runValidators: false }
-    ).populate('uploadedBy', 'name email');
-
+    const item = await Gallery.findById(req.params.id).populate('uploadedBy', 'name email');
     if (!item) return res.status(404).json({ message: "Gallery item not found" });
 
-    // Send approval email
+    item.isApproved = true;
+    item.status = 'approved';
+    recordSubmissionHistory(item, {
+      action: 'approved',
+      status: 'approved',
+      comment: req.body?.comment || 'Gallery item approved by admin',
+      user: req.user,
+    });
+    await item.save({ validateBeforeSave: false });
+
+    // Send approval email & notification
     try {
       if (item.uploadedBy && item.uploadedBy.email) {
         await sendContentApprovalEmail(item.uploadedBy.email, item.uploadedBy.name, 'Gallery Item', item.title);
+        await createUserNotification({
+          userId: item.uploadedBy._id,
+          type: 'success',
+          title: 'Gallery Item Approved',
+          message: `Your gallery item "${item.title}" has been approved.`,
+          relatedId: item._id,
+          relatedModel: 'Gallery',
+        });
       }
     } catch (err) {
       console.error("Error sending gallery approval email:", err);
     }
 
     res.json(item);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resubmitGallery = async (req, res, next) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const item = await Gallery.findById(req.params.id).populate('uploadedBy', 'name email');
+    if (!item) return res.status(404).json({ message: "Gallery item not found" });
+
+    const currentStatus = item.status || (item.isApproved ? 'approved' : 'pending');
+    if (currentStatus !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when gallery item status is "${currentStatus}"`,
+      });
+    }
+
+    item.isApproved = false;
+    item.status = 'resubmission_requested';
+    recordSubmissionHistory(item, {
+      action: 'resubmission_requested',
+      status: 'resubmission_requested',
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        title: item.title,
+        description: item.description,
+        category: item.category,
+        eventDate: item.eventDate,
+      },
+    });
+    await item.save({ validateBeforeSave: false });
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (item.uploadedBy && item.uploadedBy.email) {
+        await sendContentResubmissionEmail(
+          item.uploadedBy.email,
+          item.uploadedBy.name,
+          'Gallery Item',
+          item.title,
+          comment,
+          `${frontendUrl}/gallery`
+        );
+        await createUserNotification({
+          userId: item.uploadedBy._id,
+          type: 'resubmission_requested',
+          title: 'Gallery Item Resubmission Requested',
+          message: `Admin requested changes on gallery item "${item.title}": "${comment}"`,
+          relatedId: item._id,
+          relatedModel: 'Gallery',
+          priority: 'high',
+          metadata: { adminComment: comment, link: '/gallery' },
+        });
+      }
+    } catch (err) {
+      console.error("Error sending gallery resubmission notification:", err);
+    }
+
+    res.json({
+      success: true,
+      message: 'Resubmission requested with admin comments',
+      item,
+    });
   } catch (err) {
     next(err);
   }
@@ -1429,11 +1915,12 @@ export const adminGetAllResources = async (req, res) => {
  */
 export const adminGetStats = async (req, res) => {
   try {
-    const [total, pending, approved, rejected, categories] = await Promise.all([
+    const [total, pending, approved, rejected, resubmissionRequested, categories] = await Promise.all([
       Resource.countDocuments(),
       Resource.countDocuments({ status: 'pending' }),
       Resource.countDocuments({ status: 'approved' }),
       Resource.countDocuments({ status: 'rejected' }),
+      Resource.countDocuments({ status: 'resubmission_requested' }),
       Resource.aggregate([
         {
           $group: {
@@ -1454,6 +1941,7 @@ export const adminGetStats = async (req, res) => {
         pending,
         approved,
         rejected,
+        resubmissionRequested,
       },
       categories: [
         { name: 'All resources', count: total },
@@ -1524,20 +2012,39 @@ export const adminGetCategoryStats = async (req, res) => {
  */
 export const approveResource = async (req, res) => {
   try {
-    const resource = await Resource.findByIdAndUpdate(
-      req.params.id,
-      {
-        status: 'approved',
-        rejectionReason: null
-      },
-      { new: true }
-    ).populate('submittedBy', 'name email');
+    const resource = await Resource.findById(req.params.id).populate('submittedBy', 'name email');
 
     if (!resource) {
       return res.status(404).json({ 
         success: false,
         error: 'Resource not found' 
       });
+    }
+
+    resource.status = 'approved';
+    resource.rejectionReason = null;
+    recordSubmissionHistory(resource, {
+      action: 'approved',
+      status: 'approved',
+      comment: req.body?.comment || 'Resource approved by admin',
+      user: req.user,
+    });
+    await resource.save();
+
+    try {
+      if (resource.submittedBy && resource.submittedBy.email) {
+        await sendContentApprovalEmail(resource.submittedBy.email, resource.submittedBy.name, 'Knowledge Hub Resource', resource.title);
+        await createUserNotification({
+          userId: resource.submittedBy._id,
+          type: 'success',
+          title: 'Resource Approved',
+          message: `Your Knowledge Hub resource "${resource.title}" has been approved.`,
+          relatedId: resource._id,
+          relatedModel: 'Resource',
+        });
+      }
+    } catch (notifyErr) {
+      console.warn('Approve resource notify warning:', notifyErr.message);
     }
 
     res.json({
@@ -1560,22 +2067,42 @@ export const approveResource = async (req, res) => {
  */
 export const rejectResource = async (req, res) => {
   try {
-    const { reason } = req.body;
+    const { reason, comment } = req.body || {};
+    const finalReason = reason || comment || 'Rejected by admin';
 
-    const resource = await Resource.findByIdAndUpdate(
-      req.params.id,
-      {
-        status: 'rejected',
-        rejectionReason: reason || 'Rejected by admin'
-      },
-      { new: true }
-    ).populate('submittedBy', 'name email');
+    const resource = await Resource.findById(req.params.id).populate('submittedBy', 'name email');
 
     if (!resource) {
       return res.status(404).json({ 
         success: false,
         error: 'Resource not found' 
       });
+    }
+
+    resource.status = 'rejected';
+    resource.rejectionReason = finalReason;
+    recordSubmissionHistory(resource, {
+      action: 'rejected',
+      status: 'rejected',
+      comment: finalReason,
+      user: req.user,
+    });
+    await resource.save();
+
+    try {
+      if (resource.submittedBy && resource.submittedBy.email) {
+        await sendContentRejectionEmail(resource.submittedBy.email, resource.submittedBy.name, 'Knowledge Hub Resource', resource.title, finalReason);
+        await createUserNotification({
+          userId: resource.submittedBy._id,
+          type: 'error',
+          title: 'Resource Rejected',
+          message: `Your Knowledge Hub resource "${resource.title}" was rejected. Reason: ${finalReason}`,
+          relatedId: resource._id,
+          relatedModel: 'Resource',
+        });
+      }
+    } catch (notifyErr) {
+      console.warn('Reject resource notify warning:', notifyErr.message);
     }
 
     res.json({
@@ -1588,6 +2115,93 @@ export const rejectResource = async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to reject resource',
+      message: error.message
+    });
+  }
+};
+
+/**
+ * ADMIN: Request resubmission on resource
+ */
+export const resubmitResource = async (req, res) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({
+        success: false,
+        message
+      });
+    }
+
+    const resource = await Resource.findById(req.params.id).populate('submittedBy', 'name email');
+    if (!resource) {
+      return res.status(404).json({
+        success: false,
+        error: 'Resource not found'
+      });
+    }
+
+    if (resource.status !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when resource status is "${resource.status}"`
+      });
+    }
+
+    resource.status = 'resubmission_requested';
+    resource.rejectionReason = null;
+    recordSubmissionHistory(resource, {
+      action: 'resubmission_requested',
+      status: 'resubmission_requested',
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        title: resource.title,
+        description: resource.description,
+        category: resource.category,
+        subcategory: resource.subcategory,
+        author: resource.author,
+        externalLink: resource.externalLink,
+      },
+    });
+    await resource.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (resource.submittedBy && resource.submittedBy.email) {
+        await sendContentResubmissionEmail(
+          resource.submittedBy.email,
+          resource.submittedBy.name,
+          'Knowledge Hub Resource',
+          resource.title,
+          comment,
+          `${frontendUrl}/knowledge-hub`
+        );
+        await createUserNotification({
+          userId: resource.submittedBy._id,
+          type: 'resubmission_requested',
+          title: 'Resource Resubmission Requested',
+          message: `Admin requested changes on resource "${resource.title}": "${comment}"`,
+          relatedId: resource._id,
+          relatedModel: 'Resource',
+          priority: 'high',
+          metadata: { adminComment: comment, link: '/knowledge-hub' },
+        });
+      }
+    } catch (notifyErr) {
+      console.warn('Resubmit resource notify warning:', notifyErr.message);
+    }
+
+    res.json({
+      success: true,
+      message: 'Resubmission requested successfully',
+      resource
+    });
+  } catch (error) {
+    console.error('Resubmit Resource Error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to request resubmission',
       message: error.message
     });
   }
@@ -1929,7 +2543,7 @@ const getAllGroups = async (req, res, next) => {
       statusCounts: statusCounts.reduce((acc, curr) => {
         acc[curr._id] = curr.count;
         return acc;
-      }, { pending: 0, approved: 0, rejected: 0 })
+      }, { pending: 0, approved: 0, rejected: 0, resubmission_requested: 0 })
     });
   } catch (err) {
     next(err);
@@ -1969,7 +2583,7 @@ const pendingGroups = async (req, res, next) => {
 
 const approveGroup = async (req, res, next) => {
   try {
-    const group = await Group.findById(req.params.id);
+    const group = await Group.findById(req.params.id).populate('creator', 'name email');
 
     if (!group) {
       return res.status(404).json({ message: "Group not found" });
@@ -1981,8 +2595,30 @@ const approveGroup = async (req, res, next) => {
     group.approvedBy = req.user._id;
     group.approvedAt = new Date();
     group.rejectionReason = undefined;
+    recordSubmissionHistory(group, {
+      action: 'approved',
+      status: 'approved',
+      comment: req.body?.comment || 'Group approved by admin',
+      user: req.user,
+    });
 
     await group.save();
+
+    try {
+      if (group.creator && group.creator.email) {
+        await sendContentApprovalEmail(group.creator.email, group.creator.name, 'Group', group.name);
+        await createUserNotification({
+          userId: group.creator._id,
+          type: 'group_approved',
+          title: 'Group Approved',
+          message: `Your group "${group.name}" has been approved and is now active.`,
+          relatedId: group._id,
+          relatedModel: 'Group',
+        });
+      }
+    } catch (e) {
+      console.warn('Approve group notify warning:', e.message);
+    }
 
     const updatedGroup = await Group.findById(group._id)
       .populate('creator', 'name email')
@@ -1996,9 +2632,10 @@ const approveGroup = async (req, res, next) => {
 
 const rejectGroup = async (req, res, next) => {
   try {
-    const { reason } = req.body;
+    const { reason, comment } = req.body || {};
+    const finalReason = reason || comment || 'Does not meet requirements';
 
-    const group = await Group.findById(req.params.id);
+    const group = await Group.findById(req.params.id).populate('creator', 'name email');
 
     if (!group) {
       return res.status(404).json({ message: "Group not found" });
@@ -2007,11 +2644,108 @@ const rejectGroup = async (req, res, next) => {
     group.isApproved = false;
     group.isActive = false;
     group.approvalStatus = 'rejected';
-    group.rejectionReason = reason || 'Does not meet requirements';
+    group.rejectionReason = finalReason;
     group.approvedBy = req.user._id;
     group.approvedAt = new Date();
+    recordSubmissionHistory(group, {
+      action: 'rejected',
+      status: 'rejected',
+      comment: finalReason,
+      user: req.user,
+    });
 
     await group.save();
+
+    try {
+      if (group.creator && group.creator.email) {
+        await sendContentRejectionEmail(group.creator.email, group.creator.name, 'Group', group.name, finalReason);
+        await createUserNotification({
+          userId: group.creator._id,
+          type: 'error',
+          title: 'Group Rejected',
+          message: `Your group "${group.name}" was rejected. Reason: ${finalReason}`,
+          relatedId: group._id,
+          relatedModel: 'Group',
+        });
+      }
+    } catch (e) {
+      console.warn('Reject group notify warning:', e.message);
+    }
+
+    const updatedGroup = await Group.findById(group._id)
+      .populate('creator', 'name email')
+      .populate('approvedBy', 'name email');
+
+    res.json(updatedGroup);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const resubmitGroup = async (req, res, next) => {
+  try {
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const group = await Group.findById(req.params.id).populate('creator', 'name email');
+    if (!group) {
+      return res.status(404).json({ message: "Group not found" });
+    }
+
+    if (group.approvalStatus !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when group status is "${group.approvalStatus}"`,
+      });
+    }
+
+    group.isApproved = false;
+    group.isActive = false;
+    group.approvalStatus = 'resubmission_requested';
+    group.rejectionReason = undefined;
+    recordSubmissionHistory(group, {
+      action: 'resubmission_requested',
+      status: 'resubmission_requested',
+      comment,
+      user: req.user,
+      initialSnapshot: {
+        name: group.name,
+        description: group.description,
+        category: group.category,
+        discipline: group.discipline,
+        region: group.region,
+      },
+    });
+
+    await group.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    try {
+      if (group.creator && group.creator.email) {
+        await sendContentResubmissionEmail(
+          group.creator.email,
+          group.creator.name,
+          'Group',
+          group.name,
+          comment,
+          `${frontendUrl}/groups`
+        );
+        await createUserNotification({
+          userId: group.creator._id,
+          type: 'resubmission_requested',
+          title: 'Group Resubmission Requested',
+          message: `Admin requested changes on group "${group.name}": "${comment}"`,
+          relatedId: group._id,
+          relatedModel: 'Group',
+          priority: 'high',
+          metadata: { adminComment: comment, link: '/groups' },
+        });
+      }
+    } catch (e) {
+      console.warn('Resubmit group notify warning:', e.message);
+    }
 
     const updatedGroup = await Group.findById(group._id)
       .populate('creator', 'name email')
@@ -2145,21 +2879,25 @@ export default {
   pendingMembers,
   approveMember,
   rejectMember,
+  resubmitMember,
   reactivateMember,
   deleteMember,
   pendingJobs,
   approveJob,
   rejectJob,
+  resubmitJob,
   deleteJob,
   getJobApplications,
   updateJobApplicationStatus,
   pendingBlogs,
   approveBlog,
   rejectBlog,
+  resubmitBlog,
   deleteBlog,
   pendingEvents,
   approveEvent,
   rejectEvent,
+  resubmitEvent,
   deleteEvent,
   dashboardStats,
   getAllMembers,
@@ -2195,6 +2933,7 @@ export default {
   pendingGallery,
   approveGallery,
   rejectGallery,
+  resubmitGallery,
   deleteGallery,
   // Feedback
   getAllFeedback,
@@ -2208,6 +2947,7 @@ export default {
   pendingGroups,
   approveGroup,
   rejectGroup,
+  resubmitGroup,
   deleteGroup,
   getAnalyticsData,
   createAdmin,

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const availabilitySlotSchema = new mongoose.Schema({
   date: {
@@ -138,7 +139,7 @@ const mentorSchema = new mongoose.Schema({
   },
   approvalStatus: {
     type: String,
-    enum: ['pending', 'approved', 'rejected'],
+    enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
     default: 'pending'
   },
   approvedBy: {
@@ -146,7 +147,7 @@ const mentorSchema = new mongoose.Schema({
     ref: 'User'
   },
   approvedAt: Date,
-  rejectionReason: String,
+  ...submissionReviewFields,
   location: {
     type: String,
     required: [true, 'Location is required']

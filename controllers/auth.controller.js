@@ -3,6 +3,8 @@ import crypto from "crypto";
 import User from "../models/user.models.js";
 import Otp from "../models/otp.models.js";
 import { sendRegistrationEmail, sendApprovalEmail, sendRejectionEmail, sendPasswordResetEmail, sendOtpEmail } from "../utils/emailService.js";
+import { createAdminNotification } from "../utils/createNotification.js";
+import { recordSubmissionHistory, buildFieldDiffSnapshot } from "../utils/submissionReview.js";
 
 // ---------------------------------------
 // Generate JWT Token
@@ -242,7 +244,27 @@ export const register = async (req, res, next) => {
         contributionExpertise: profile?.contributionExpertise || req.body?.contributionExpertise || "",
         currentAddress
       },
-      membershipStatus: membershipStatus || "pending"
+      membershipStatus: membershipStatus || "pending",
+      submissionHistory: [
+        {
+          action: "submitted",
+          status: membershipStatus || "pending",
+          comment: "Initial membership registration submitted",
+          performedByRole: "user",
+          performedByName: name,
+          timestamp: new Date(),
+          snapshot: {
+            name,
+            email: cleanEmail,
+            phone: profile?.phone || "",
+            location: profile?.location || "",
+            category: profile?.category || "Other",
+            headline: profile?.headline || "",
+            company: profile?.company || "",
+            position: profile?.position || "",
+          },
+        },
+      ],
     });
 
     try {
@@ -411,8 +433,26 @@ export const login = async (req, res, next) => {
     if (user.role === "admin" || user.role === "superadmin")
       return res.status(403).json({ message: "Admins must use the admin login portal" });
 
-    if (user.membershipStatus === "inactive")
-      return res.status(403).json({ message: "Your membership has been deactivated." });
+    if (user.membershipStatus === "inactive" || user.membershipStatus === "rejected")
+      return res.status(403).json({
+        message: "Your membership has been deactivated or rejected.",
+        rejectionReason: user.rejectionReason || "",
+      });
+
+    if (user.membershipStatus === "resubmission_requested") {
+      const resubmitToken = jwt.sign(
+        { id: user._id, purpose: "member_resubmit" },
+        process.env.JWT_SECRET,
+        { expiresIn: "7d" }
+      );
+      return res.status(403).json({
+        code: "RESUBMISSION_REQUESTED",
+        message: "Admin has requested corrections on your membership application. Please update your details and resubmit.",
+        adminComment: user.adminComment || "",
+        submissionHistory: user.submissionHistory || [],
+        resubmitToken,
+      });
+    }
 
     if (user.membershipStatus === "pending")
       return res.status(403).json({ message: "Your membership is pending admin approval." });
@@ -824,6 +864,168 @@ export const verifyEmail = async (req, res, next) => {
         isEmailVerified: user.isEmailVerified,
         membershipStatus: user.membershipStatus,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ---------------------------------------
+// MEMBER RESUBMISSION WORKFLOW
+// ---------------------------------------
+const verifyResubmitAuth = async (req) => {
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.split(" ")[1] : null;
+  const rawToken = req.body?.resubmitToken || req.query?.token || bearerToken;
+  if (!rawToken) return { error: "Resubmission token is required", status: 401 };
+
+  let decoded;
+  try {
+    decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
+  } catch (err) {
+    return { error: "Resubmission link or session has expired. Please log in again to get a fresh link.", status: 401 };
+  }
+
+  const user = await User.findById(decoded.id).select("-password");
+  if (!user) return { error: "Member record not found", status: 404 };
+  return { user };
+};
+
+export const getResubmitMembership = async (req, res, next) => {
+  try {
+    const { user, error, status } = await verifyResubmitAuth(req);
+    if (error) return res.status(status).json({ success: false, message: error });
+
+    res.json({
+      success: true,
+      user,
+      membershipStatus: user.membershipStatus,
+      adminComment: user.adminComment || "",
+      submissionHistory: user.submissionHistory || [],
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const resubmitMembership = async (req, res, next) => {
+  try {
+    const { user: authUser, error, status } = await verifyResubmitAuth(req);
+    if (error) return res.status(status).json({ success: false, message: error });
+
+    const user = await User.findById(authUser._id);
+    if (!user) return res.status(404).json({ success: false, message: "Member not found" });
+
+    if (user.membershipStatus !== "resubmission_requested") {
+      return res.status(400).json({
+        success: false,
+        message: "Only applications with resubmission requested can be edited and resubmitted.",
+      });
+    }
+
+    const { name, profile = {}, resubmissionNote } = req.body || {};
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: "Full Name is required" });
+    }
+
+    const prevSnapshot = {
+      name: user.name,
+      phone: user.profile?.phone || "",
+      location: user.profile?.location || "",
+      category: user.profile?.category || "",
+      headline: user.profile?.headline || "",
+      company: user.profile?.company || "",
+      position: user.profile?.position || "",
+      city: user.profile?.currentAddress?.city || "",
+      pinCode: user.profile?.currentAddress?.pinCode || "",
+    };
+
+    const existingProfile = user.profile || {};
+    const addr = profile?.currentAddress || existingProfile.currentAddress || {};
+    const currentAddress = {
+      addressLine: String(addr.addressLine || "").trim(),
+      city: String(addr.city || "").trim(),
+      state: String(addr.state || "").trim(),
+      country: String(addr.country || "").trim(),
+      pinCode: String(addr.pinCode || "").trim(),
+      countryCode: String(addr.countryCode || "").trim(),
+      stateCode: String(addr.stateCode || "").trim(),
+      postOffice: String(addr.postOffice || "").trim(),
+    };
+
+    if (!currentAddress.city || !currentAddress.country || !currentAddress.pinCode) {
+      return res.status(400).json({ success: false, message: "Current address (city, country and PIN code) is required" });
+    }
+    if (currentAddress.country === "India" && !/^\d{6}$/.test(currentAddress.pinCode)) {
+      return res.status(400).json({ success: false, message: "Please enter a valid 6-digit PIN code" });
+    }
+
+    const updatedProfile = {
+      ...existingProfile,
+      headline: profile.headline !== undefined ? String(profile.headline).trim() : (existingProfile.headline || ""),
+      bio: profile.bio !== undefined ? String(profile.bio).trim() : (existingProfile.bio || ""),
+      phone: profile.phone !== undefined ? String(profile.phone).trim() : (existingProfile.phone || ""),
+      location: profile.location !== undefined ? String(profile.location).trim() : (existingProfile.location || ""),
+      category: profile.category !== undefined ? String(profile.category).trim() : (existingProfile.category || "Other"),
+      company: profile.company !== undefined ? String(profile.company).trim() : (existingProfile.company || ""),
+      position: profile.position !== undefined ? String(profile.position).trim() : (existingProfile.position || ""),
+      yearsOfExperience: profile.yearsOfExperience !== undefined ? profile.yearsOfExperience : (existingProfile.yearsOfExperience || ""),
+      skills: Array.isArray(profile.skills) ? profile.skills : (existingProfile.skills || []),
+      education: Array.isArray(profile.education) ? profile.education : (existingProfile.education || []),
+      experience: Array.isArray(profile.experience) ? profile.experience : (existingProfile.experience || []),
+      references: Array.isArray(profile.references) ? profile.references : (existingProfile.references || []),
+      howGroupHelped: profile.howGroupHelped !== undefined ? String(profile.howGroupHelped) : (existingProfile.howGroupHelped || ""),
+      contributionExpertise: profile.contributionExpertise !== undefined ? String(profile.contributionExpertise) : (existingProfile.contributionExpertise || ""),
+      country: currentAddress.country,
+      currentAddress,
+    };
+
+    if (!updatedProfile.headline || !updatedProfile.company || !updatedProfile.position) {
+      return res.status(400).json({ success: false, message: "Headline, Company, and Position are required" });
+    }
+
+    user.name = String(name).trim();
+    user.profile = updatedProfile;
+    user.markModified("profile");
+    user.membershipStatus = "pending";
+
+    const nextSnapshot = {
+      name: user.name,
+      phone: user.profile?.phone || "",
+      location: user.profile?.location || "",
+      category: user.profile?.category || "",
+      headline: user.profile?.headline || "",
+      company: user.profile?.company || "",
+      position: user.profile?.position || "",
+      city: user.profile?.currentAddress?.city || "",
+      pinCode: user.profile?.currentAddress?.pinCode || "",
+    };
+
+    recordSubmissionHistory(user, {
+      action: "resubmitted",
+      status: "pending",
+      comment: resubmissionNote ? String(resubmissionNote).trim() : "Member updated application and resubmitted for review",
+      user: { _id: user._id, role: "user", name: user.name },
+      snapshot: buildFieldDiffSnapshot(prevSnapshot, nextSnapshot),
+      initialSnapshot: prevSnapshot,
+    });
+
+    await user.save({ validateBeforeSave: false });
+
+    await createAdminNotification({
+      type: "resubmitted",
+      title: "Member Application Resubmitted",
+      message: `${user.name} (${user.email}) has updated and resubmitted their membership application for review.`,
+      relatedId: user._id,
+      relatedModel: "User",
+      priority: "high",
+    });
+
+    const sanitizedUser = await User.findById(user._id).select("-password");
+    res.json({
+      success: true,
+      message: "Membership application resubmitted successfully! It is now back in the queue for admin review.",
+      user: sanitizedUser,
     });
   } catch (err) {
     next(err);

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const resourceSchema = new mongoose.Schema(
   {
@@ -80,15 +81,12 @@ const resourceSchema = new mongoose.Schema(
     // ✅✅✅ ADMIN APPROVAL SYSTEM FIELDS ✅✅✅
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected'],
+      enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
       default: 'pending',
       required: true,
     },
 
-    rejectionReason: {
-      type: String,
-      trim: true,
-    },
+    ...submissionReviewFields,
 
     submittedBy: {
       type: mongoose.Schema.Types.ObjectId,

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 // const JobSchema = new mongoose.Schema({
 //   title: { 
@@ -89,9 +90,10 @@ const JobSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'approved', 'rejected'],
+    enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
     default: 'pending'
   },
+  ...submissionReviewFields,
   applyUrl: String,
   skills: [String],
   companyInfo: {

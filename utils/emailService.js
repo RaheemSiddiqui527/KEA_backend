@@ -682,6 +682,64 @@ export const sendOtpEmail = async (userEmail, userName, otpCode) => {
   return sendEmail({ to: userEmail, subject, html });
 };
 
+export const sendMemberResubmissionEmail = async (userEmail, userName, comment, resubmitUrl) => {
+  const subject = '📝 KEA Membership Application - Resubmission Requested';
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+      <div style="background: linear-gradient(135deg, #0D2847 0%, #d97706 100%); padding: 28px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 22px;">Correction / Resubmission Requested</h1>
+        <p style="color: #fef3c7; margin: 6px 0 0 0; font-size: 13px;">Kokani Engineers & Professionals Association (KEA)</p>
+      </div>
+      <div style="padding: 28px; background: #f9fafb;">
+        <p>Dear <strong>${userName || 'Applicant'}</strong>,</p>
+        <p>An administrator has reviewed your KEA membership application and requested some corrections before approval.</p>
+        <div style="background: #fffbeb; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 5px;">
+          <p style="margin: 0 0 6px 0; color: #92400e; font-weight: bold;">Admin Comments:</p>
+          <p style="margin: 0; color: #78350f; white-space: pre-line;">${comment}</p>
+        </div>
+        <p>Please update your existing registration details and resubmit your application for review:</p>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${resubmitUrl}" style="display: inline-block; background: #0D2847; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold;">
+            Edit & Resubmit Application
+          </a>
+        </div>
+        <p style="font-size: 13px; color: #6b7280;">You can also log in on the KEA portal with your registered email and password to access the resubmission form.</p>
+        <p>Best regards,<br/><strong>KEA Team</strong></p>
+      </div>
+    </div>
+  `;
+  return sendEmail({ to: userEmail, subject, html });
+};
+
+export const sendContentResubmissionEmail = async (userEmail, userName, contentType, contentTitle, comment, actionUrl = '') => {
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const targetUrl = actionUrl || `${frontendUrl}/dashboard`;
+  const subject = `📝 KEA ${contentType} - Resubmission Requested`;
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden;">
+      <div style="background: linear-gradient(135deg, #0D2847 0%, #d97706 100%); padding: 28px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 22px;">Resubmission Requested</h1>
+        <p style="color: #fef3c7; margin: 6px 0 0 0; font-size: 13px;">${contentType}</p>
+      </div>
+      <div style="padding: 28px; background: #f9fafb;">
+        <p>Dear <strong>${userName || 'Member'}</strong>,</p>
+        <p>Your submitted <strong>${contentType}</strong>${contentTitle ? ` ("${contentTitle}")` : ''} requires modifications before it can be approved.</p>
+        <div style="background: #fffbeb; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; border-radius: 5px;">
+          <p style="margin: 0 0 6px 0; color: #92400e; font-weight: bold;">Admin Comments:</p>
+          <p style="margin: 0; color: #78350f; white-space: pre-line;">${comment}</p>
+        </div>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${targetUrl}" style="display: inline-block; background: #0D2847; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold;">
+            Edit & Resubmit in User Panel
+          </a>
+        </div>
+        <p>Best regards,<br/><strong>KEA Team</strong></p>
+      </div>
+    </div>
+  `;
+  return sendEmail({ to: userEmail, subject, html });
+};
+
 export const sendVerificationEmail = sendRegistrationEmail;
 
 export default {
@@ -690,6 +748,7 @@ export default {
   sendVerificationEmail,
   sendApprovalEmail,
   sendRejectionEmail,
+  sendMemberResubmissionEmail,
   sendPasswordResetEmail,
   sendEventRegistrationEmail,
   sendEventApprovalEmail,
@@ -697,6 +756,7 @@ export default {
   sendGroupApprovalEmail,
   sendContentApprovalEmail,
   sendContentRejectionEmail,
+  sendContentResubmissionEmail,
   sendAdminNotificationEmail,
   sendTestEmail,
   sendWelcomeNewsletterEmail,

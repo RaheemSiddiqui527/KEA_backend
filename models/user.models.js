@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
+import { submissionReviewFields } from "../utils/submissionReview.js";
 
 /* ===============================
    CATEGORY ENUM
@@ -78,9 +79,11 @@ const UserSchema = new mongoose.Schema(
 
     membershipStatus: {
       type: String,
-      enum: ["pending", "active", "approved", "rejected", "inactive"],
+      enum: ["pending", "active", "approved", "rejected", "inactive", "resubmission_requested"],
       default: "pending",
     },
+
+    ...submissionReviewFields,
 
     // Password reset fields
     resetPasswordToken: { type: String },

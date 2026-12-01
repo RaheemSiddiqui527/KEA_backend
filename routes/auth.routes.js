@@ -12,7 +12,9 @@ import {
   verifyEmail,
   logout,
   sendOtp,
-  verifyOtp
+  verifyOtp,
+  getResubmitMembership,
+  resubmitMembership
 } from "../controllers/auth.controller.js";
 
 const router = express.Router();
@@ -47,6 +49,8 @@ const forgotPasswordLimiter = rateLimit({
 });
 
 router.post("/register", register);
+router.get("/resubmit-membership", getResubmitMembership);
+router.put("/resubmit-membership", resubmitMembership);
 router.post("/send-otp", sendOtp);
 router.post("/verify-otp", verifyOtp);
 router.post("/login", loginLimiter, login);

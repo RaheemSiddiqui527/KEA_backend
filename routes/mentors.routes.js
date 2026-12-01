@@ -10,6 +10,8 @@ import {
   getAllMentorsAdmin,
   approveMentor,
   rejectMentor,
+  resubmitMentor,
+  resubmitMyMentorProfile,
   getMyMentorProfile
 } from '../controllers/mentors.controller.js';
 
@@ -27,8 +29,10 @@ router.post('/', auth, createMentor);
 // Dynamic /:id routes
 router.get('/:id', optionalAuth, getMentor);
 router.put('/:id', auth, updateMentor);
+router.put('/:id/resubmit', auth, resubmitMyMentorProfile);
 router.post('/:id/book', auth, bookSession);
 router.post('/:id/approve', auth, approveMentor);
 router.post('/:id/reject', auth, rejectMentor);
+router.post('/:id/resubmit', auth, resubmitMentor);
 
 export default router;

@@ -12,12 +12,15 @@ import {
   getCategoryStats,
   viewResource,
   downloadResource,
+  getMyResources,
+  resubmitResource,
 } from '../controllers/resource.controller.js';
 
 const router = express.Router();
 
 // ================= STATS & LISTING =================
 router.get('/categories/stats', optionalAuth, getCategoryStats);
+router.get('/my-submissions', auth, getMyResources);
 router.get('/', optionalAuth, getAllResources);
 
 // ================= ADMIN ALIASES (MUST BE BEFORE :id) =================
@@ -34,6 +37,7 @@ router.get('/:id/download', optionalAuth, downloadResource);
 router.get('/:id', optionalAuth, getResourceById);
 router.post('/', auth, createResource); // external links
 router.post('/upload', auth, upload.any(), uploadResource); // files upload (supports single or multiple)
+router.put('/:id/resubmit', auth, upload.single('file'), resubmitResource);
 router.put('/:id', auth, upload.single('file'), updateResource);
 router.delete('/:id', auth, deleteResource);
 

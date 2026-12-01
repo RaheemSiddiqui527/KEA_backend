@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const eventSchema = new mongoose.Schema({
   title: {
@@ -53,9 +54,10 @@ const eventSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'approved', 'cancelled', 'completed'],
+    enum: ['pending', 'approved', 'rejected', 'resubmission_requested', 'cancelled', 'completed'],
     default: 'pending'
   },
+  ...submissionReviewFields,
   registrationLink: String,
   registrationDeadline: Date,
   tags: [String],

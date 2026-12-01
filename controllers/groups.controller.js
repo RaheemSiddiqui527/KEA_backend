@@ -3,6 +3,16 @@ import Group from '../models/group.models.js';
 import User from '../models/user.models.js';
 import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
 import { sendGroupJoinRequestEmail, sendGroupApprovalEmail } from '../utils/emailService.js';
+import { buildFieldDiffSnapshot, recordSubmissionHistory } from '../utils/submissionReview.js';
+
+const getGroupSnapshot = (group) => ({
+  name: group.name,
+  description: group.description,
+  category: group.category || 'General',
+  type: group.type || 'public',
+  discipline: group.discipline || '',
+  region: group.region || '',
+});
 
 // Get all groups with filters (only approved or default groups)
 export const listGroups = async (req, res) => {
@@ -173,7 +183,24 @@ export const createGroup = async (req, res) => {
     }
     
     const group = new Group(groupData);
+    recordSubmissionHistory(group, {
+      action: 'submitted',
+      status: isAdmin ? 'approved' : 'pending',
+      comment: isAdmin ? 'Group created by administrator' : 'Group request submitted for review',
+      user: req.user,
+      snapshot: getGroupSnapshot(group),
+    });
     await group.save();
+
+    if (!isAdmin) {
+      await createAdminNotification({
+        type: 'group',
+        title: 'New Group Request',
+        message: `${group.name} has been submitted for approval`,
+        relatedId: group._id,
+        relatedModel: 'Group'
+      });
+    }
     
     // ✅ Populate creator for response
     const populatedGroup = await Group.findById(group._id)
@@ -257,6 +284,73 @@ export const getAllGroupsAdmin = async (req, res) => {
   } catch (err) {
     console.error('❌ Error in getAllGroupsAdmin:', err);
     res.status(500).json({ message: 'Error fetching groups', error: err.message });
+  }
+};
+
+// Get current user's submitted groups
+export const getMySubmittedGroups = async (req, res) => {
+  try {
+    const groups = await Group.find({ creator: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ success: true, groups });
+  } catch (err) {
+    console.error('❌ Error in getMySubmittedGroups:', err);
+    res.status(500).json({ message: 'Error fetching your groups', error: err.message });
+  }
+};
+
+// User: Resubmit group after resubmission request
+export const resubmitGroup = async (req, res) => {
+  try {
+    const group = await Group.findById(req.params.id);
+    if (!group) return res.status(404).json({ message: 'Group not found' });
+
+    if (group.creator?.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Unauthorized: You can only edit and resubmit your own groups.' });
+    }
+    if (group.approvalStatus !== 'resubmission_requested') {
+      return res.status(400).json({ message: 'Only groups with resubmission requested can be resubmitted.' });
+    }
+
+    const previousSnapshot = getGroupSnapshot(group);
+    const editableFields = ['name', 'description', 'category', 'type', 'discipline', 'region', 'requestReason', 'estimatedMembers'];
+    for (const field of editableFields) {
+      if (req.body[field] !== undefined) {
+        group[field] = typeof req.body[field] === 'string' ? req.body[field].trim() : req.body[field];
+      }
+    }
+
+    group.approvalStatus = 'pending';
+    group.isApproved = false;
+    group.isActive = false;
+    const updatedSnapshot = getGroupSnapshot(group);
+
+    recordSubmissionHistory(group, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: req.body?.resubmissionNote || 'Group details updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+
+    await group.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Group Request Resubmitted',
+      message: `${req.user.name || 'A member'} updated and resubmitted group "${group.name}".`,
+      relatedId: group._id,
+      relatedModel: 'Group',
+      priority: 'high'
+    });
+
+    res.json({ success: true, message: 'Group resubmitted for admin review!', group });
+  } catch (err) {
+    console.error('❌ Error in resubmitGroup:', err);
+    res.status(500).json({ message: 'Error resubmitting group', error: err.message });
   }
 };
 

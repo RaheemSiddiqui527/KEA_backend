@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const gallerySchema = new mongoose.Schema({
   title: {
@@ -40,6 +41,12 @@ const gallerySchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  status: {
+    type: String,
+    enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
+    default: 'pending'
+  },
+  ...submissionReviewFields,
   eventDate: Date,
   location: String
 }, { timestamps: true });

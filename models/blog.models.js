@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const blogSchema = new mongoose.Schema({
   title: {
@@ -21,9 +22,10 @@ const blogSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['draft', 'pending', 'published', 'rejected'],
+    enum: ['draft', 'pending', 'published', 'rejected', 'resubmission_requested'],
     default: 'draft'
   },
+  ...submissionReviewFields,
   tags: [String],
   image: String,
   readTime: String,

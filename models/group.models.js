@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 const postSchema = new mongoose.Schema({
   author: {
@@ -81,7 +82,7 @@ const groupSchema = new mongoose.Schema({
   },
   approvalStatus: {
     type: String,
-    enum: ['pending', 'approved', 'rejected'],
+    enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
     default: 'pending'
   },
   approvedBy: {
@@ -89,7 +90,7 @@ const groupSchema = new mongoose.Schema({
     ref: 'User'
   },
   approvedAt: Date,
-  rejectionReason: String,
+  ...submissionReviewFields,
   requestReason: String,
   estimatedMembers: String,
   

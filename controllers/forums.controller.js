@@ -1,4 +1,14 @@
 import Thread from '../models/thread.models.js';
+import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
+import { sendContentApprovalEmail, sendContentRejectionEmail, sendContentResubmissionEmail } from '../utils/emailService.js';
+import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot } from '../utils/submissionReview.js';
+
+const getThreadSnapshot = (t) => ({
+  title: t.title,
+  category: t.category,
+  content: t.content ? String(t.content).slice(0, 300) : '',
+  tags: t.tags || [],
+});
 
 // Get all threads
 // Get all threads (SECURE)
@@ -180,9 +190,10 @@ export const getThread = async (req, res) => {
     }
 
     const isAdmin = ['admin', 'superadmin'].includes(req.user.role);
+    const isOwner = thread.author && thread.author._id.toString() === req.user._id.toString();
 
-    // 🔒 USERS can only see APPROVED threads
-    if (!isAdmin && thread.status !== 'approved') {
+    // 🔒 USERS can only see APPROVED threads (except the owner viewing their own submission)
+    if (!isAdmin && !isOwner && thread.status !== 'approved') {
       return res.status(403).json({
         message: 'Thread pending admin approval'
       });
@@ -202,18 +213,34 @@ export const getThread = async (req, res) => {
 
 export const approveThread = async (req, res) => {
   try {
-    const thread = await Thread.findByIdAndUpdate(
-      req.params.id,
-      {
-        status: 'approved',
-        approvedBy: req.user._id,
-        approvedAt: new Date()
-      },
-      { new: true }
-    );
+    if (!['admin', 'superadmin'].includes(req.user?.role)) {
+      return res.status(403).json({ message: 'Admin access only' });
+    }
 
+    const thread = await Thread.findById(req.params.id).populate('author', 'name email');
     if (!thread) {
       return res.status(404).json({ message: 'Thread not found' });
+    }
+    if (thread.status === 'resubmission_requested') {
+      return res.status(400).json({ message: 'Cannot approve while awaiting user resubmission.' });
+    }
+
+    const initialSnap = getThreadSnapshot(thread);
+    thread.status = 'approved';
+    thread.approvedBy = req.user._id;
+    thread.approvedAt = new Date();
+
+    recordSubmissionHistory(thread, {
+      action: 'approved',
+      status: 'approved',
+      comment: req.body?.comment || 'Forum thread approved',
+      user: req.user,
+      initialSnapshot: initialSnap,
+    });
+    await thread.save();
+
+    if (thread.author?.email) {
+      sendContentApprovalEmail(thread.author.email, thread.author.name, 'Forum Thread', thread.title).catch(() => {});
     }
 
     res.json({ message: 'Thread approved', thread });
@@ -224,29 +251,154 @@ export const approveThread = async (req, res) => {
 
 export const rejectThread = async (req, res) => {
   try {
-    if (!['admin', 'superadmin'].includes(req.user.role)) {
+    if (!['admin', 'superadmin'].includes(req.user?.role)) {
       return res.status(403).json({
         message: 'Admin access only'
       });
     }
 
-    const thread = await Thread.findByIdAndUpdate(
-      req.params.id,
-      {
-        status: 'rejected',
-        rejectedBy: req.user._id,
-        rejectedAt: new Date()
-      },
-      { new: true }
-    );
-
+    const thread = await Thread.findById(req.params.id).populate('author', 'name email');
     if (!thread) {
       return res.status(404).json({ message: 'Thread not found' });
+    }
+
+    const reason = req.body?.rejectionReason || req.body?.reason || req.body?.comment || '';
+    const initialSnap = getThreadSnapshot(thread);
+    thread.status = 'rejected';
+    thread.rejectedReason = reason;
+    thread.rejectionReason = reason;
+
+    recordSubmissionHistory(thread, {
+      action: 'rejected',
+      status: 'rejected',
+      comment: reason || 'Thread rejected by admin',
+      user: req.user,
+      initialSnapshot: initialSnap,
+    });
+    await thread.save();
+
+    if (thread.author?.email) {
+      sendContentRejectionEmail(thread.author.email, thread.author.name, 'Forum Thread', thread.title, reason).catch(() => {});
     }
 
     res.json({ message: 'Thread rejected', thread });
   } catch (err) {
     res.status(500).json({ message: 'Reject failed' });
+  }
+};
+
+export const requestResubmitThread = async (req, res) => {
+  try {
+    if (!['admin', 'superadmin'].includes(req.user?.role)) {
+      return res.status(403).json({ message: 'Admin access only' });
+    }
+
+    const { valid, comment, message } = validateRequiredComment(req.body);
+    if (!valid) {
+      return res.status(400).json({ success: false, message });
+    }
+
+    const thread = await Thread.findById(req.params.id).populate('author', 'name email');
+    if (!thread) {
+      return res.status(404).json({ message: 'Thread not found' });
+    }
+
+    if (thread.status !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot request resubmission when thread status is "${thread.status}"`
+      });
+    }
+
+    const initialSnap = getThreadSnapshot(thread);
+    thread.status = 'resubmission_requested';
+    recordSubmissionHistory(thread, {
+      action: 'resubmission_requested',
+      status: 'resubmission_requested',
+      comment,
+      user: req.user,
+      initialSnapshot: initialSnap,
+    });
+    await thread.save();
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    if (thread.author?.email) {
+      sendContentResubmissionEmail(thread.author.email, thread.author.name, 'Forum Thread', thread.title, comment, `${frontendUrl}/dashboard/forums`).catch(() => {});
+    }
+    if (thread.author?._id) {
+      await createUserNotification({
+        userId: thread.author._id,
+        type: 'resubmission_requested',
+        title: 'Forum Thread Resubmission Requested',
+        message: `Admin requested changes on "${thread.title}": "${comment}"`,
+        relatedId: thread._id,
+        relatedModel: 'Thread',
+        priority: 'high',
+        metadata: { adminComment: comment, link: '/dashboard/forums' }
+      });
+    }
+
+    res.json({ success: true, message: 'Resubmission requested successfully', thread });
+  } catch (err) {
+    res.status(500).json({ message: 'Resubmission request failed' });
+  }
+};
+
+export const getMyThreads = async (req, res) => {
+  try {
+    const threads = await Thread.find({ author: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ success: true, threads });
+  } catch (err) {
+    res.status(500).json({ message: 'Error fetching your forum threads' });
+  }
+};
+
+export const resubmitThreadByUser = async (req, res) => {
+  try {
+    const thread = await Thread.findById(req.params.id);
+    if (!thread) return res.status(404).json({ message: 'Thread not found' });
+
+    if (thread.author.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Unauthorized: You can only edit your own thread' });
+    }
+    if (thread.status !== 'resubmission_requested') {
+      return res.status(400).json({ message: 'Only threads with resubmission requested can be resubmitted' });
+    }
+
+    const previousSnapshot = getThreadSnapshot(thread);
+    if (req.body.title !== undefined) thread.title = String(req.body.title).trim();
+    if (req.body.content !== undefined) thread.content = String(req.body.content).trim();
+    if (req.body.category !== undefined) thread.category = req.body.category;
+    if (req.body.tags !== undefined) thread.tags = Array.isArray(req.body.tags) ? req.body.tags : [];
+
+    thread.status = 'pending';
+    const updatedSnapshot = getThreadSnapshot(thread);
+
+    recordSubmissionHistory(thread, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: req.body?.resubmissionNote || 'Thread updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+    await thread.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Forum Thread Resubmitted',
+      message: `${req.user.name || 'A member'} updated and resubmitted thread "${thread.title}".`,
+      relatedId: thread._id,
+      relatedModel: 'Thread',
+      priority: 'high'
+    });
+
+    res.json({ success: true, message: 'Thread resubmitted for admin review!', thread });
+  } catch (err) {
+    res.status(500).json({ message: 'Error resubmitting thread' });
   }
 };
 
@@ -263,7 +415,7 @@ export const createThread = async (req, res) => {
       });
     }
 
-    await Thread.create({
+    const thread = new Thread({
       title: title.trim(),
       content: content.trim(),
       category,
@@ -277,8 +429,27 @@ export const createThread = async (req, res) => {
       lastActivity: new Date()
     });
 
+    recordSubmissionHistory(thread, {
+      action: 'submitted',
+      status: 'pending',
+      comment: 'Forum thread submitted for review',
+      user: req.user,
+      snapshot: getThreadSnapshot(thread),
+    });
+
+    await thread.save();
+
+    await createAdminNotification({
+      type: 'forum',
+      title: 'New Forum Thread',
+      message: `Thread "${thread.title}" is pending approval`,
+      relatedId: thread._id,
+      relatedModel: 'Thread'
+    });
+
     res.status(201).json({
-      message: 'Thread created and awaiting admin approval'
+      message: 'Thread created and awaiting admin approval',
+      thread
     });
   } catch (err) {
     res.status(500).json({ message: 'Error creating thread' });

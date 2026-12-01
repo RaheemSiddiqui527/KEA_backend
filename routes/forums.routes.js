@@ -11,20 +11,21 @@ import {
   togglePinThread,
   toggleLockThread
 } from '../controllers/forums.controller.js';
-import { approveThread } from '../controllers/forums.controller.js';
-import { rejectThread } from '../controllers/forums.controller.js';
-import { editThread } from '../controllers/forums.controller.js';
+import { approveThread, rejectThread, requestResubmitThread, getMyThreads, resubmitThreadByUser, editThread } from '../controllers/forums.controller.js';
 
 const router = express.Router();
 
 // IMPORTANT: Specific routes BEFORE parameterized routes
 router.get('/categories/stats', auth, getCategoryStats);
+router.get('/my-submissions', auth, getMyThreads);
 router.get('/', auth, listThreads);
 router.post('/', auth, createThread);
 
 // These must come before /:id
 router.patch('/:id/approve', auth, approveThread);
 router.patch('/:id/reject', auth, rejectThread);
+router.patch('/:id/resubmit', auth, requestResubmitThread);
+router.put('/:id/resubmit', auth, resubmitThreadByUser);
 router.post('/:id/reply', auth, replyThread);
 router.post('/:id/replies/:replyId/like', auth, likeReply);
 router.patch('/:id/pin', auth, togglePinThread);

@@ -3,6 +3,20 @@ import EventRegistration from '../models/EventRegistration.models.js';
 import User from '../models/user.models.js'; // Needed to fetch user details for emails
 import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
 import { sendEventRegistrationEmail, sendEventApprovalEmail } from '../utils/emailService.js';
+import { buildFieldDiffSnapshot, recordSubmissionHistory } from '../utils/submissionReview.js';
+
+const getEventSnapshot = (ev) => ({
+  title: ev.title,
+  eventType: ev.eventType || 'Meetup',
+  venue: ev.venue,
+  location: ev.location || '',
+  startDate: ev.startDate ? new Date(ev.startDate).toISOString().split('T')[0] : '',
+  endDate: ev.endDate ? new Date(ev.endDate).toISOString().split('T')[0] : '',
+  startTime: ev.startTime || '',
+  endTime: ev.endTime || '',
+  description: ev.description,
+  maxAttendees: ev.maxAttendees || null,
+});
 
 // Create event
 export const createEvent = async (req, res) => {
@@ -34,9 +48,17 @@ export const createEvent = async (req, res) => {
       organizer: req.user._id,
       status: 'pending'
     };
-    
-    const event = await Event.create(eventData);
-    
+
+    const event = new Event(eventData);
+    recordSubmissionHistory(event, {
+      action: 'submitted',
+      status: 'pending',
+      comment: 'Event submitted for approval',
+      user: req.user,
+      snapshot: getEventSnapshot(event),
+    });
+    await event.save();
+
     // Notify admins
     await createAdminNotification({
       type: 'event',
@@ -45,11 +67,104 @@ export const createEvent = async (req, res) => {
       relatedId: event._id,
       relatedModel: 'Event'
     });
-    
+
     res.status(201).json(event);
   } catch (err) {
     console.error('❌ Error in createEvent:', err);
     res.status(500).json({ message: 'Error creating event', error: err.message });
+  }
+};
+
+// Get events submitted by current user
+export const getMySubmittedEvents = async (req, res) => {
+  try {
+    const events = await Event.find({ organizer: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 });
+    res.json({ success: true, events });
+  } catch (err) {
+    console.error('❌ Error in getMySubmittedEvents:', err);
+    res.status(500).json({ message: 'Error fetching your submitted events', error: err.message });
+  }
+};
+
+// Resubmit an event after admin requested resubmission
+export const resubmitEvent = async (req, res) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'Event not found' });
+    }
+
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: You can only edit and resubmit your own events.' });
+    }
+
+    if (event.status !== 'resubmission_requested') {
+      return res.status(400).json({ success: false, message: 'Only events with resubmission requested can be resubmitted.' });
+    }
+
+    const nextStart = req.body.startDate || event.startDate;
+    const nextEnd = req.body.endDate || event.endDate;
+    if (!nextStart || !nextEnd) {
+      return res.status(400).json({ message: 'Both start date and end date are required' });
+    }
+
+    const start = new Date(nextStart);
+    const end = new Date(nextEnd);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+      return res.status(400).json({ message: 'Invalid start or end date format' });
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (start < today) {
+      return res.status(400).json({ message: 'Event start date cannot be in the past' });
+    }
+    if (end < start) {
+      return res.status(400).json({ message: 'Event end date must be on or after the start date' });
+    }
+
+    const previousSnapshot = getEventSnapshot(event);
+
+    const editableFields = [
+      'title', 'description', 'eventType', 'venue', 'location',
+      'startDate', 'endDate', 'startTime', 'endTime',
+      'maxAttendees', 'tags', 'notes', 'isOnline', 'meetingLink', 'image'
+    ];
+    for (const field of editableFields) {
+      if (req.body[field] !== undefined) {
+        event[field] = req.body[field];
+      }
+    }
+
+    event.status = 'pending';
+    const updatedSnapshot = getEventSnapshot(event);
+
+    recordSubmissionHistory(event, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: req.body?.resubmissionNote || 'Event details updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+
+    await event.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Event Resubmitted for Review',
+      message: `${req.user.name || 'A member'} updated and resubmitted event "${event.title}".`,
+      relatedId: event._id,
+      relatedModel: 'Event',
+      priority: 'high'
+    });
+
+    res.json({ success: true, message: 'Event resubmitted for admin review!', event });
+  } catch (err) {
+    console.error('❌ Error in resubmitEvent:', err);
+    res.status(500).json({ message: 'Error resubmitting event', error: err.message });
   }
 };
 

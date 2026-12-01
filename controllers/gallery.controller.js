@@ -1,5 +1,14 @@
 import Gallery from '../models/gallery.models.js';
 import { createAdminNotification } from '../utils/createNotification.js';
+import { buildFieldDiffSnapshot, recordSubmissionHistory } from '../utils/submissionReview.js';
+
+const getGallerySnapshot = (item) => ({
+  title: item.title,
+  description: item.description || '',
+  category: item.category,
+  imageUrl: item.imageUrl || '',
+  location: item.location || '',
+});
 
 // Get all gallery items
 export const listGallery = async (req, res) => {
@@ -65,10 +74,11 @@ export const getGalleryItem = async (req, res) => {
       return res.status(404).json({ message: 'Gallery item not found' });
     }
 
-    const isAdmin = req.user?.role === 'admin';
+    const isAdmin = ['admin', 'superadmin'].includes(req.user?.role);
+    const isOwner = req.user && item.uploadedBy && item.uploadedBy._id.toString() === req.user._id.toString();
 
-    // 🚫 Block access if not approved and not admin
-    if (!item.isApproved && !isAdmin) {
+    // 🚫 Block access if not approved and not admin or owner
+    if (!item.isApproved && !isAdmin && !isOwner) {
       return res.status(403).json({
         message: 'This gallery item is pending admin approval'
       });
@@ -92,13 +102,22 @@ export const uploadGalleryItem = async (req, res) => {
     const itemData = {
       ...req.body,
       uploadedBy: req.user._id,
-      tags: req.body.tags
-        ? req.body.tags.split(',').map(t => t.trim())
-        : [],
-      isApproved: false
+      tags: Array.isArray(req.body.tags)
+        ? req.body.tags
+        : (req.body.tags ? String(req.body.tags).split(',').map(t => t.trim()).filter(Boolean) : []),
+      isApproved: false,
+      status: 'pending'
     };
 
-    const item = await Gallery.create(itemData);
+    const item = new Gallery(itemData);
+    recordSubmissionHistory(item, {
+      action: 'submitted',
+      status: 'pending',
+      comment: 'Gallery item submitted for approval',
+      user: req.user,
+      snapshot: getGallerySnapshot(item),
+    });
+    await item.save();
 
     await createAdminNotification({
       type: 'gallery',
@@ -118,6 +137,74 @@ export const uploadGalleryItem = async (req, res) => {
       message: 'Error uploading item',
       error: err.message
     });
+  }
+};
+
+export const getMyGallerySubmissions = async (req, res) => {
+  try {
+    const items = await Gallery.find({ uploadedBy: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ success: true, items });
+  } catch (err) {
+    console.error('❌ Error in getMyGallerySubmissions:', err);
+    res.status(500).json({ message: 'Error fetching your gallery submissions', error: err.message });
+  }
+};
+
+export const resubmitGalleryItem = async (req, res) => {
+  try {
+    const item = await Gallery.findById(req.params.id);
+    if (!item) return res.status(404).json({ message: 'Gallery item not found' });
+
+    if (item.uploadedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Unauthorized: You can only edit your own submission' });
+    }
+    if (item.status !== 'resubmission_requested') {
+      return res.status(400).json({ message: 'Only submissions with resubmission requested can be resubmitted' });
+    }
+
+    const previousSnapshot = getGallerySnapshot(item);
+    const editableFields = ['title', 'description', 'category', 'imageUrl', 'location', 'eventDate'];
+    for (const field of editableFields) {
+      if (req.body[field] !== undefined) {
+        item[field] = req.body[field];
+      }
+    }
+    if (req.body.tags !== undefined) {
+      item.tags = Array.isArray(req.body.tags)
+        ? req.body.tags
+        : String(req.body.tags).split(',').map(t => t.trim()).filter(Boolean);
+    }
+
+    item.status = 'pending';
+    item.isApproved = false;
+    const updatedSnapshot = getGallerySnapshot(item);
+
+    recordSubmissionHistory(item, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: req.body?.resubmissionNote || 'Gallery submission updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+    await item.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Gallery Item Resubmitted',
+      message: `${req.user.name || 'A member'} updated and resubmitted "${item.title}".`,
+      relatedId: item._id,
+      relatedModel: 'Gallery',
+      priority: 'high'
+    });
+
+    res.json({ success: true, message: 'Gallery item resubmitted for admin review!', item });
+  } catch (err) {
+    console.error('❌ Error in resubmitGalleryItem:', err);
+    res.status(500).json({ message: 'Error resubmitting gallery item', error: err.message });
   }
 };
 

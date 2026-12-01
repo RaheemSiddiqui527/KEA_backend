@@ -5,6 +5,19 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import mammoth from 'mammoth';
 import * as xlsx from 'xlsx';
+import { createAdminNotification } from '../utils/createNotification.js';
+import { buildFieldDiffSnapshot, recordSubmissionHistory } from '../utils/submissionReview.js';
+
+const getResourceSnapshot = (resDoc) => ({
+  title: resDoc.title,
+  category: resDoc.category,
+  subcategory: resDoc.subcategory || '',
+  format: resDoc.format,
+  externalLink: resDoc.externalLink || '',
+  originalFileName: resDoc.originalFileName || '',
+  description: resDoc.description || '',
+  author: resDoc.author || '',
+});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -248,7 +261,7 @@ export const createResource = async (req, res) => {
       name: { $regex: new RegExp(`^${escapedCategory}$`, 'i') }
     });
 
-    const resource = await Resource.create({
+    const resource = new Resource({
       title: title.trim(),
       subtitle: `${category} • ${resolvedFormat}`,
       category: category.trim(),
@@ -263,6 +276,14 @@ export const createResource = async (req, res) => {
       status,
       submittedBy: req.user?._id,
     });
+    recordSubmissionHistory(resource, {
+      action: 'submitted',
+      status,
+      comment: isAdmin ? 'Resource created by admin' : 'Resource submitted for review',
+      user: req.user,
+      snapshot: getResourceSnapshot(resource),
+    });
+    await resource.save();
 
     res.status(201).json({ success: true, resource, message: 'Resource created successfully' });
   } catch (err) {
@@ -358,7 +379,7 @@ export const uploadResource = async (req, res) => {
 
         const normalizedFilePath = f.path.replace(/\\/g, '/');
 
-        const resource = await Resource.create({
+        const resource = new Resource({
           title: docTitle,
           subtitle: `${category.trim()} • ${format}`,
           category: category.trim(),
@@ -376,6 +397,14 @@ export const uploadResource = async (req, res) => {
           status,
           submittedBy: req.user?._id,
         });
+        recordSubmissionHistory(resource, {
+          action: 'submitted',
+          status,
+          comment: isAdmin ? 'Resource uploaded by admin' : 'Resource file submitted for review',
+          user: req.user,
+          snapshot: getResourceSnapshot(resource),
+        });
+        await resource.save();
 
         createdResources.push(resource);
       } catch (fileErr) {
@@ -850,6 +879,105 @@ export const updateResource = async (req, res) => {
       error: 'Failed to update resource',
       message: error.message,
     });
+  }
+};
+
+/**
+ * Get resources submitted by the current user
+ */
+export const getMyResources = async (req, res) => {
+  try {
+    const resources = await Resource.find({ submittedBy: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 })
+      .lean();
+    res.json({ success: true, resources });
+  } catch (error) {
+    res.status(500).json({ success: false, error: 'Failed to fetch your resources', message: error.message });
+  }
+};
+
+/**
+ * User: Resubmit resource after admin requested resubmission
+ */
+export const resubmitResource = async (req, res) => {
+  try {
+    const resource = await Resource.findById(req.params.id);
+    if (!resource) {
+      return res.status(404).json({ success: false, message: 'Resource not found' });
+    }
+
+    if (!resource.submittedBy || resource.submittedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: You can only edit and resubmit your own resources.' });
+    }
+
+    if (resource.status !== 'resubmission_requested') {
+      return res.status(400).json({ success: false, message: 'Only resources with resubmission requested can be resubmitted.' });
+    }
+
+    const previousSnapshot = getResourceSnapshot(resource);
+    const { title, category, subcategory, tags, description, author, format, externalLink, resubmissionNote } = req.body;
+
+    if (title) resource.title = title.trim();
+    if (category) resource.category = category.trim();
+    if (subcategory !== undefined) resource.subcategory = subcategory ? subcategory.trim() : '';
+    if (description !== undefined) resource.description = String(description).trim();
+    if (author) resource.author = author.trim();
+    if (format) resource.format = format;
+    if (externalLink !== undefined) resource.externalLink = String(externalLink).trim();
+
+    if (tags !== undefined) {
+      resource.tags = Array.isArray(tags)
+        ? tags
+        : (typeof tags === 'string' ? tags.split(',').map(t => t.trim()).filter(Boolean) : []);
+    }
+
+    if (req.file) {
+      if (resource.filePath && fs.existsSync(resource.filePath)) {
+        try { fs.unlinkSync(resource.filePath); } catch {}
+      }
+      const { format: newFormat, icon: newIcon } = getFormatAndIcon(req.file.originalname);
+      resource.filePath = req.file.path.replace(/\\/g, '/');
+      resource.originalFileName = req.file.originalname;
+      resource.fileSize = req.file.size;
+      resource.mimeType = req.file.mimetype;
+      resource.format = newFormat;
+      resource.icon = newIcon;
+    }
+
+    if (category) {
+      const escapedCategory = resource.category.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const folderDoc = await ResourceCategory.findOne({ name: { $regex: new RegExp(`^${escapedCategory}$`, 'i') } });
+      if (folderDoc) resource.folder = folderDoc._id;
+    }
+
+    resource.status = 'pending';
+    const updatedSnapshot = getResourceSnapshot(resource);
+
+    recordSubmissionHistory(resource, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: resubmissionNote || 'Resource updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+
+    await resource.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Knowledge Hub Resource Resubmitted',
+      message: `${req.user.name || 'A member'} updated and resubmitted resource "${resource.title}".`,
+      relatedId: resource._id,
+      relatedModel: 'Resource',
+      priority: 'high',
+    });
+
+    res.json({ success: true, message: 'Resource resubmitted for admin review!', resource });
+  } catch (error) {
+    console.error('resubmitResource error:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to resubmit resource' });
   }
 };
 

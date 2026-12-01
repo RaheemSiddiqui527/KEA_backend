@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { submissionReviewFields } from '../utils/submissionReview.js';
 
 /* =========================
    REPLY SCHEMA
@@ -84,10 +85,12 @@ const threadSchema = new mongoose.Schema(
     ========================= */
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected'],
+      enum: ['pending', 'approved', 'rejected', 'resubmission_requested'],
       default: 'pending',
       index: true
     },
+
+    ...submissionReviewFields,
 
     approvedBy: {
       type: mongoose.Schema.Types.ObjectId,

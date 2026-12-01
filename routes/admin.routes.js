@@ -1,6 +1,6 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import AdminController, { adminGetAllResources, adminGetStats, approveResource, rejectResource } from '../controllers/admin.controller.js';
+import AdminController, { adminGetAllResources, adminGetStats, approveResource, rejectResource, resubmitResource } from '../controllers/admin.controller.js';
 import { auth } from '../middleware/auth.middleware.js';
 import { requireRole } from '../middleware/role.middleware.js';
 import { deleteResource, getResourceById, uploadResource, createResource, updateResource, downloadResource, viewResource } from '../controllers/resource.controller.js';
@@ -82,6 +82,7 @@ router.get('/members/:id', adminReadLimiter, AdminController.getMemberById);
 // Write operations (approval/rejection/reactivation/deletion)
 router.patch('/members/:id/approve', adminWriteLimiter, AdminController.approveMember);
 router.patch('/members/:id/reject', adminWriteLimiter, AdminController.rejectMember);
+router.patch('/members/:id/resubmit', adminWriteLimiter, AdminController.resubmitMember);
 router.patch('/members/:id/reactivate', adminWriteLimiter, AdminController.reactivateMember);
 router.delete('/members/:id', adminWriteLimiter, AdminController.deleteMember);
 
@@ -98,6 +99,7 @@ router.get('/jobs/:id', adminReadLimiter, AdminController.getJobById);
 // Write operations
 router.post('/jobs/approve/:id', adminWriteLimiter, AdminController.approveJob);
 router.post('/jobs/reject/:id', adminWriteLimiter, AdminController.rejectJob);
+router.post('/jobs/resubmit/:id', adminWriteLimiter, AdminController.resubmitJob);
 router.delete('/jobs/:id', adminWriteLimiter, AdminController.deleteJob);
 router.patch('/jobs/applications/:id/status', adminWriteLimiter, AdminController.updateJobApplicationStatus);
 router.get('/resumes/:id/file', adminReadLimiter, streamResumeFile);
@@ -114,6 +116,7 @@ router.get('/blogs/:id', adminReadLimiter, AdminController.getBlogById);
 // Write operations
 router.post('/blogs/approve/:id', adminWriteLimiter, AdminController.approveBlog);
 router.post('/blogs/reject/:id', adminWriteLimiter, AdminController.rejectBlog);
+router.post('/blogs/resubmit/:id', adminWriteLimiter, AdminController.resubmitBlog);
 router.delete('/blogs/:id', adminWriteLimiter, AdminController.deleteBlog);
 
 // =====================
@@ -128,6 +131,7 @@ router.get('/events/:id', adminReadLimiter, AdminController.getEventById);
 // Write operations
 router.post('/events/approve/:id', adminWriteLimiter, AdminController.approveEvent);
 router.post('/events/reject/:id', adminWriteLimiter, AdminController.rejectEvent);
+router.post('/events/resubmit/:id', adminWriteLimiter, AdminController.resubmitEvent);
 router.delete('/events/:id', adminWriteLimiter, AdminController.deleteEvent);
 
 // =====================
@@ -141,6 +145,7 @@ router.get('/gallery/pending', adminReadLimiter, AdminController.pendingGallery)
 // Write operations
 router.post('/gallery/:id/approve', adminWriteLimiter, AdminController.approveGallery);
 router.post('/gallery/:id/reject', adminWriteLimiter, AdminController.rejectGallery);
+router.post('/gallery/:id/resubmit', adminWriteLimiter, AdminController.resubmitGallery);
 router.delete('/gallery/:id', adminWriteLimiter, AdminController.deleteGallery);
 
 // =====================
@@ -186,6 +191,7 @@ router.post('/resources', adminWriteLimiter, createResource);
 router.put('/resources/:id', adminWriteLimiter, upload.single('file'), updateResource);
 router.patch('/resources/:id/approve', adminWriteLimiter, approveResource);
 router.patch('/resources/:id/reject', adminWriteLimiter, rejectResource);
+router.patch('/resources/:id/resubmit', adminWriteLimiter, resubmitResource);
 router.delete('/resources/:id', adminWriteLimiter, deleteResource);
 
 // =====================
@@ -236,6 +242,7 @@ router.get('/groups/:id', adminReadLimiter, AdminController.getGroupById);
 // Write operations (approval/rejection)
 router.post('/groups/approve/:id', adminWriteLimiter, AdminController.approveGroup);
 router.post('/groups/reject/:id', adminWriteLimiter, AdminController.rejectGroup);
+router.post('/groups/resubmit/:id', adminWriteLimiter, AdminController.resubmitGroup);
 
 // Delete operation
 router.delete('/groups/:id', adminWriteLimiter, AdminController.deleteGroup);

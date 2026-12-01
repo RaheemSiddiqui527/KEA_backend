@@ -1,15 +1,36 @@
 import Blog from '../models/blog.models.js';
 import { paginate } from '../utils/paginate.js';
 import { createAdminNotification } from '../utils/createNotification.js';
+import { buildFieldDiffSnapshot, recordSubmissionHistory } from '../utils/submissionReview.js';
+
+const getBlogSnapshot = (blog) => ({
+  title: blog.title,
+  category: blog.category,
+  excerpt: blog.excerpt || '',
+  content: blog.content ? String(blog.content).slice(0, 300) : '',
+  tags: blog.tags || [],
+  readTime: blog.readTime || '',
+  image: blog.image || '',
+});
 
 export const createBlog = async (req, res, next) => {
   try {
-    const blog = await Blog.create({ 
-      ...req.body, 
-      author: req.user._id, 
-      status: 'pending' 
+    const blog = new Blog({
+      ...req.body,
+      author: req.user._id,
+      status: 'pending'
     });
-    
+
+    recordSubmissionHistory(blog, {
+      action: 'submitted',
+      status: 'pending',
+      comment: 'Blog article submitted for review',
+      user: req.user,
+      snapshot: getBlogSnapshot(blog),
+    });
+
+    await blog.save();
+
     // Create notification for admins
     await createAdminNotification({
       type: 'blog',
@@ -18,8 +39,72 @@ export const createBlog = async (req, res, next) => {
       relatedId: blog._id,
       relatedModel: 'Blog'
     });
-    
+
     res.json(blog);
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyBlogs = async (req, res, next) => {
+  try {
+    const blogs = await Blog.find({ author: req.user._id })
+      .populate('reviewedBy', 'name email')
+      .sort({ updatedAt: -1 });
+    res.json({ success: true, blogs });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const resubmitBlog = async (req, res, next) => {
+  try {
+    const blog = await Blog.findById(req.params.id);
+    if (!blog) {
+      return res.status(404).json({ success: false, message: 'Blog not found' });
+    }
+
+    if (blog.author.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: You can only edit and resubmit your own blog posts.' });
+    }
+
+    if (blog.status !== 'resubmission_requested') {
+      return res.status(400).json({ success: false, message: 'Only blogs with resubmission requested can be resubmitted.' });
+    }
+
+    const previousSnapshot = getBlogSnapshot(blog);
+
+    const editableFields = ['title', 'content', 'excerpt', 'category', 'tags', 'image', 'readTime'];
+    for (const field of editableFields) {
+      if (req.body[field] !== undefined) {
+        blog[field] = req.body[field];
+      }
+    }
+
+    blog.status = 'pending';
+    const updatedSnapshot = getBlogSnapshot(blog);
+
+    recordSubmissionHistory(blog, {
+      action: 'resubmitted',
+      status: 'pending',
+      comment: req.body?.resubmissionNote || 'Blog article updated and resubmitted for review',
+      user: req.user,
+      snapshot: buildFieldDiffSnapshot(previousSnapshot, updatedSnapshot),
+      initialSnapshot: previousSnapshot,
+    });
+
+    await blog.save();
+
+    await createAdminNotification({
+      type: 'resubmitted',
+      title: 'Blog Resubmitted for Review',
+      message: `${req.user.name || 'A member'} updated and resubmitted article "${blog.title}".`,
+      relatedId: blog._id,
+      relatedModel: 'Blog',
+      priority: 'high'
+    });
+
+    res.json({ success: true, message: 'Blog resubmitted for admin review!', blog });
   } catch (err) {
     next(err);
   }
@@ -72,15 +157,19 @@ export const listPublished = async (req, res, next) => {
 
 export const getBlog = async (req, res, next) => {
   try {
-    const blog = await Blog.findOne({ 
-      _id: req.params.id, 
-      status: 'published' 
-    }).populate('author', 'name email profile');
-    
+    const blog = await Blog.findById(req.params.id).populate('author', 'name email profile');
+
     if (!blog) {
       return res.status(404).json({ message: 'Blog not found' });
     }
-    
+
+    const isAdmin = req.user && ['admin', 'superadmin'].includes(req.user.role);
+    const isOwner = req.user && blog.author && blog.author._id.toString() === req.user._id.toString();
+
+    if (blog.status !== 'published' && !isAdmin && !isOwner) {
+      return res.status(404).json({ message: 'Blog not found' });
+    }
+
     res.json(blog);
   } catch (err) { 
     next(err); 
