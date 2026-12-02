@@ -700,10 +700,10 @@ export const sendMemberResubmissionEmail = async (userEmail, userName, comment, 
         <p>Please update your existing registration details and resubmit your application for review:</p>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${resubmitUrl}" style="display: inline-block; background: #0D2847; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold;">
-            Edit & Resubmit Application
+            Edit Registration Form
           </a>
         </div>
-        <p style="font-size: 13px; color: #6b7280;">You can also log in on the KEA portal with your registered email and password to access the resubmission form.</p>
+        <p style="font-size: 13px; color: #6b7280;">No login is required — click the button above to open your pre-filled registration form directly. This secure link expires in 7 days.</p>
         <p>Best regards,<br/><strong>KEA Team</strong></p>
       </div>
     </div>

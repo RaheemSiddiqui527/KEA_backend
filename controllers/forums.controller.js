@@ -1,7 +1,7 @@
 import Thread from '../models/thread.models.js';
 import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
 import { sendContentApprovalEmail, sendContentRejectionEmail, sendContentResubmissionEmail } from '../utils/emailService.js';
-import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot, signSubmissionResubmitToken } from '../utils/submissionReview.js';
+import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot, signSubmissionResubmitToken, resolveUserFrontendUrl } from '../utils/submissionReview.js';
 
 const getThreadSnapshot = (t) => ({
   title: t.title,
@@ -321,7 +321,7 @@ export const requestResubmitThread = async (req, res) => {
     });
     await thread.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const frontendUrl = resolveUserFrontendUrl(req);
     const forumEditPath = thread.author?._id
       ? `/dashboard/forums?resubmitToken=${encodeURIComponent(
           signSubmissionResubmitToken({ recordId: thread._id, ownerId: thread.author._id, module: 'forum' })

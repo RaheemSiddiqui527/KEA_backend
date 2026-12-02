@@ -343,6 +343,7 @@ export const register = async (req, res, next) => {
         phone: profile?.phone || "",
         location: profile?.location || "",
         category: profile?.category || "Other",
+        otherCategory: profile?.otherCategory || "",
         company: profile?.company || "",
         position: profile?.position || "",
         yearsOfExperience: profile?.yearsOfExperience || "",
@@ -351,6 +352,7 @@ export const register = async (req, res, next) => {
         experience: profile?.experience || [],
         references: profile?.references || [],
         avatar: profile?.avatar || "",
+        supportingDocument: profile?.supportingDocument || null,
         country: profile?.country || "",
         howGroupHelped: profile?.howGroupHelped || req.body?.howGroupHelped || "",
         contributionExpertise: profile?.contributionExpertise || req.body?.contributionExpertise || "",
@@ -566,7 +568,7 @@ export const login = async (req, res, next) => {
       });
     }
 
-    if (user.membershipStatus === "pending")
+    if (user.membershipStatus === "pending" || user.membershipStatus === "pending_review")
       return res.status(403).json({ message: "Your membership is pending admin approval." });
 
     const token = signToken(user);
@@ -998,9 +1000,60 @@ const verifyResubmitAuth = async (req) => {
     return { error: "Resubmission link or session has expired. Please log in again to get a fresh link.", status: 401 };
   }
 
+  if (!decoded || decoded.purpose !== "member_resubmit" || !decoded.id) {
+    return { error: "Invalid resubmission link.", status: 401 };
+  }
+
   const user = await User.findById(decoded.id).select("-password");
   if (!user) return { error: "Member record not found", status: 404 };
   return { user };
+};
+
+export const requireResubmitToken = async (req, res, next) => {
+  try {
+    const { user, error, status } = await verifyResubmitAuth(req);
+    if (error) return res.status(status).json({ success: false, message: error });
+    if (user.membershipStatus !== "resubmission_requested") {
+      return res.status(400).json({
+        success: false,
+        message: "Only applications with resubmission requested can upload replacement files.",
+      });
+    }
+    req.resubmitUser = user;
+    next();
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const uploadMemberMedia = async (req, res) => {
+  try {
+    const avatarFile = req.files?.avatar?.[0] || null;
+    const documentFile = req.files?.document?.[0] || null;
+
+    if (!avatarFile && !documentFile) {
+      return res.status(400).json({
+        success: false,
+        message: "Please choose a profile photo or supporting document to upload.",
+      });
+    }
+
+    const baseUrl = `${req.protocol}://${req.get("host")}`;
+    const avatarUrl = avatarFile ? `${baseUrl}/${avatarFile.path.replace(/\\/g, "/")}` : "";
+    const documentUrl = documentFile ? `${baseUrl}/${documentFile.path.replace(/\\/g, "/")}` : "";
+
+    return res.json({
+      success: true,
+      avatarUrl,
+      documentUrl,
+      documentName: documentFile?.originalname || "",
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message || "Failed to upload registration files.",
+    });
+  }
 };
 
 export const getResubmitMembership = async (req, res, next) => {
@@ -1079,6 +1132,7 @@ export const resubmitMembership = async (req, res, next) => {
       phone: profile.phone !== undefined ? String(profile.phone).trim() : (existingProfile.phone || ""),
       location: profile.location !== undefined ? String(profile.location).trim() : (existingProfile.location || ""),
       category: profile.category !== undefined ? String(profile.category).trim() : (existingProfile.category || "Other"),
+      otherCategory: profile.otherCategory !== undefined ? String(profile.otherCategory).trim() : (existingProfile.otherCategory || ""),
       company: profile.company !== undefined ? String(profile.company).trim() : (existingProfile.company || ""),
       position: profile.position !== undefined ? String(profile.position).trim() : (existingProfile.position || ""),
       yearsOfExperience: profile.yearsOfExperience !== undefined ? profile.yearsOfExperience : (existingProfile.yearsOfExperience || ""),
@@ -1086,6 +1140,8 @@ export const resubmitMembership = async (req, res, next) => {
       education: Array.isArray(profile.education) ? profile.education : (existingProfile.education || []),
       experience: Array.isArray(profile.experience) ? profile.experience : (existingProfile.experience || []),
       references: Array.isArray(profile.references) ? profile.references : (existingProfile.references || []),
+      avatar: profile.avatar !== undefined ? String(profile.avatar).trim() : (existingProfile.avatar || ""),
+      supportingDocument: profile.supportingDocument !== undefined ? profile.supportingDocument : (existingProfile.supportingDocument || null),
       howGroupHelped: profile.howGroupHelped !== undefined ? String(profile.howGroupHelped) : (existingProfile.howGroupHelped || ""),
       contributionExpertise: profile.contributionExpertise !== undefined ? String(profile.contributionExpertise) : (existingProfile.contributionExpertise || ""),
       country: currentAddress.country,
@@ -1097,9 +1153,12 @@ export const resubmitMembership = async (req, res, next) => {
     }
 
     user.name = String(name).trim();
+    if (updatedProfile.avatar) {
+      user.avatar = updatedProfile.avatar;
+    }
     user.profile = updatedProfile;
     user.markModified("profile");
-    user.membershipStatus = "pending";
+    user.membershipStatus = "pending_review";
 
     const nextSnapshot = {
       name: user.name,
@@ -1111,12 +1170,13 @@ export const resubmitMembership = async (req, res, next) => {
       position: user.profile?.position || "",
       city: user.profile?.currentAddress?.city || "",
       pinCode: user.profile?.currentAddress?.pinCode || "",
+      avatar: user.profile?.avatar || "",
     };
 
     recordSubmissionHistory(user, {
       action: "resubmitted",
-      status: "pending",
-      comment: resubmissionNote ? String(resubmissionNote).trim() : "Member updated application and resubmitted for review",
+      status: "pending_review",
+      comment: resubmissionNote ? String(resubmissionNote).trim() : "Member updated registration and resubmitted for review",
       user: { _id: user._id, role: "user", name: user.name },
       snapshot: buildFieldDiffSnapshot(prevSnapshot, nextSnapshot),
       initialSnapshot: prevSnapshot,

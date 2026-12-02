@@ -34,6 +34,7 @@ import {
   validateRequiredComment,
   recordSubmissionHistory,
   signSubmissionResubmitToken,
+  resolveUserFrontendUrl,
 } from "../utils/submissionReview.js";
 
 const buildResubmitActionPath = (basePath, recordId, ownerId, module) => {
@@ -85,7 +86,7 @@ const dashboardStats = async (req, res, next) => {
       toolsApproved,
     ] = await Promise.all([
       User.countDocuments(),
-      User.countDocuments({ membershipStatus: "pending" }),
+      User.countDocuments({ membershipStatus: { $in: ["pending", "pending_review"] } }),
       User.countDocuments({ membershipStatus: "approved" }),
 
       Job.countDocuments(),
@@ -260,7 +261,7 @@ const getAdminStats = async (req, res, next) => {
     ] = await Promise.all([
       User.countDocuments(),
       User.countDocuments({ membershipStatus: "active" }),
-      User.countDocuments({ membershipStatus: "pending" }),
+      User.countDocuments({ membershipStatus: { $in: ["pending", "pending_review"] } }),
 
       Job.countDocuments(),
       Job.countDocuments({ status: "approved" }),
@@ -425,7 +426,9 @@ const getAllMembers = async (req, res, next) => {
 
     if (status !== "all") {
       if (status === "pending") {
-        query.membershipStatus = "pending";
+        query.membershipStatus = { $in: ["pending", "pending_review"] };
+      } else if (status === "pending_review") {
+        query.membershipStatus = "pending_review";
       } else if (status === "approved" || status === "active") {
         query.membershipStatus = { $in: ["active", "approved"] };
       } else if (status === "rejected" || status === "inactive") {
@@ -469,7 +472,7 @@ const getAllMembers = async (req, res, next) => {
     } else {
       const statsPromise = Promise.all([
         User.countDocuments(),
-        User.countDocuments({ membershipStatus: "pending" }),
+        User.countDocuments({ membershipStatus: { $in: ["pending", "pending_review"] } }),
         User.countDocuments({ membershipStatus: { $in: ["active", "approved"] } }),
         User.countDocuments({ membershipStatus: { $in: ["inactive", "rejected"] } }),
         User.countDocuments({ membershipStatus: "resubmission_requested" })
@@ -508,7 +511,7 @@ const getAllMembers = async (req, res, next) => {
 
 const pendingMembers = async (req, res, next) => {
   try {
-    const members = await User.find({ membershipStatus: "pending" });
+    const members = await User.find({ membershipStatus: { $in: ["pending", "pending_review"] } });
     res.json(members);
   } catch (err) {
     next(err);
@@ -609,7 +612,7 @@ const resubmitMember = async (req, res, next) => {
       return res.status(404).json({ message: 'Member not found' });
     }
 
-    if (member.membershipStatus !== 'pending') {
+    if (!['pending', 'pending_review'].includes(member.membershipStatus)) {
       return res.status(400).json({
         success: false,
         message: `Cannot request resubmission when member status is "${member.membershipStatus}"`
@@ -642,8 +645,8 @@ const resubmitMember = async (req, res, next) => {
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
     );
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const resubmitUrl = `${frontendUrl}/resubmit-registration?token=${encodeURIComponent(resubmitToken)}`;
+    const frontendUrl = resolveUserFrontendUrl(req);
+    const resubmitUrl = `${frontendUrl}/register?resubmitToken=${encodeURIComponent(resubmitToken)}`;
 
     try {
       await sendMemberResubmissionEmail(member.email, member.name, comment, resubmitUrl);
@@ -655,7 +658,7 @@ const resubmitMember = async (req, res, next) => {
         relatedId: member._id,
         relatedModel: 'User',
         priority: 'high',
-        metadata: { adminComment: comment, link: `/resubmit-registration?token=${resubmitToken}` }
+        metadata: { adminComment: comment, link: `/register?resubmitToken=${resubmitToken}` }
       });
     } catch (notifyErr) {
       console.warn('⚠️ Member resubmission notify warning:', notifyErr.message);
@@ -877,7 +880,7 @@ const resubmitJob = async (req, res, next) => {
     });
     await job.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const jobEditPath = buildResubmitActionPath("/dashboard/Jobs", job._id, job.postedBy?._id, "job");
     try {
       if (job.postedBy && job.postedBy.email) {
@@ -1130,7 +1133,7 @@ const resubmitBlog = async (req, res, next) => {
     });
     await blog.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const blogEditPath = buildResubmitActionPath("/dashboard/blogs", blog._id, blog.author?._id, "blog");
     try {
       if (blog.author && blog.author.email) {
@@ -1320,7 +1323,7 @@ const resubmitEvent = async (req, res, next) => {
     });
     await ev.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const eventEditPath = buildResubmitActionPath("/dashboard/events", ev._id, ev.organizer?._id, "event");
     try {
       if (ev.organizer && ev.organizer.email) {
@@ -1512,7 +1515,7 @@ const resubmitGallery = async (req, res, next) => {
     });
     await item.save({ validateBeforeSave: false });
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const galleryEditPath = buildResubmitActionPath("/dashboard/gallery", item._id, item.uploadedBy?._id, "gallery");
     try {
       if (item.uploadedBy && item.uploadedBy.email) {
@@ -2188,7 +2191,7 @@ export const resubmitResource = async (req, res) => {
     });
     await resource.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const resourceEditPath = buildResubmitActionPath("/dashboard/knowledge", resource._id, resource.submittedBy?._id, "resource");
     try {
       if (resource.submittedBy && resource.submittedBy.email) {
@@ -2744,7 +2747,7 @@ const resubmitGroup = async (req, res, next) => {
 
     await group.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = resolveUserFrontendUrl(req);
     const groupEditPath = buildResubmitActionPath("/dashboard/groups", group._id, group.creator?._id, "group");
     try {
       if (group.creator && group.creator.email) {

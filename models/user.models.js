@@ -79,7 +79,7 @@ const UserSchema = new mongoose.Schema(
 
     membershipStatus: {
       type: String,
-      enum: ["pending", "active", "approved", "rejected", "inactive", "resubmission_requested"],
+      enum: ["pending", "pending_review", "active", "approved", "rejected", "inactive", "resubmission_requested"],
       default: "pending",
     },
 

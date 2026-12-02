@@ -1,6 +1,7 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
 import { auth } from "../middleware/auth.middleware.js";
+import memberMediaUpload from "../middleware/memberMediaUpload.middleware.js";
 import {
   register,
   login,
@@ -16,7 +17,9 @@ import {
   verifyOtp,
   getResubmitMembership,
   resubmitMembership,
-  getResubmitRecord
+  getResubmitRecord,
+  requireResubmitToken,
+  uploadMemberMedia
 } from "../controllers/auth.controller.js";
 
 const router = express.Router();
@@ -51,8 +54,25 @@ const forgotPasswordLimiter = rateLimit({
 });
 
 router.post("/register", register);
+router.post(
+  "/register-media",
+  memberMediaUpload.fields([
+    { name: "avatar", maxCount: 1 },
+    { name: "document", maxCount: 1 },
+  ]),
+  uploadMemberMedia
+);
 router.get("/resubmit-membership", getResubmitMembership);
 router.put("/resubmit-membership", resubmitMembership);
+router.post(
+  "/resubmit-media",
+  requireResubmitToken,
+  memberMediaUpload.fields([
+    { name: "avatar", maxCount: 1 },
+    { name: "document", maxCount: 1 },
+  ]),
+  uploadMemberMedia
+);
 router.get("/resubmit-record", auth, getResubmitRecord);
 router.post("/send-otp", sendOtp);
 router.post("/verify-otp", verifyOtp);

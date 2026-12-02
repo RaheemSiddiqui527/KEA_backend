@@ -200,3 +200,27 @@ export const verifySubmissionResubmitToken = (token) => {
   }
   return decoded;
 };
+
+/**
+ * Resolves the User Portal base URL for email deep links.
+ * Honors explicit USER_FRONTEND_URL / FRONTEND_URL env vars first; otherwise maps from the Admin request origin.
+ */
+export const resolveUserFrontendUrl = (req) => {
+  const configured = (process.env.USER_FRONTEND_URL || process.env.FRONTEND_URL || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+
+  const origin = (req?.headers?.origin || '').trim().replace(/\/+$/, '');
+  if (origin === 'http://localhost:3000' || origin === 'http://127.0.0.1:3000') {
+    return origin.replace(':3000', ':3001');
+  }
+  if (origin === 'http://localhost:3001' || origin === 'http://127.0.0.1:3001') {
+    return origin.replace(':3001', ':3000');
+  }
+  if (origin.includes('admin.kokaniengineers.org')) {
+    return origin.replace('admin.kokaniengineers.org', 'kokaniengineers.org');
+  }
+  if (origin.includes('admin.kea.nexcorealliance.com')) {
+    return origin.replace('admin.kea.nexcorealliance.com', 'user.kea.nexcorealliance.com');
+  }
+  return 'http://localhost:3000';
+};
