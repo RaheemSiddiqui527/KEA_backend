@@ -1,5 +1,6 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
+import { auth } from "../middleware/auth.middleware.js";
 import {
   register,
   login,
@@ -14,7 +15,8 @@ import {
   sendOtp,
   verifyOtp,
   getResubmitMembership,
-  resubmitMembership
+  resubmitMembership,
+  getResubmitRecord
 } from "../controllers/auth.controller.js";
 
 const router = express.Router();
@@ -51,6 +53,7 @@ const forgotPasswordLimiter = rateLimit({
 router.post("/register", register);
 router.get("/resubmit-membership", getResubmitMembership);
 router.put("/resubmit-membership", resubmitMembership);
+router.get("/resubmit-record", auth, getResubmitRecord);
 router.post("/send-otp", sendOtp);
 router.post("/verify-otp", verifyOtp);
 router.post("/login", loginLimiter, login);

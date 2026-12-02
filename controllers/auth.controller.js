@@ -1,10 +1,22 @@
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import User from "../models/user.models.js";
+import Job from "../models/job.models.js";
+import Mentor from "../models/mentor.models.js";
+import Event from "../models/event.models.js";
+import Blog from "../models/blog.models.js";
+import Group from "../models/group.models.js";
+import Thread from "../models/thread.models.js";
+import Resource from "../models/resource.models.js";
+import Gallery from "../models/gallery.models.js";
 import Otp from "../models/otp.models.js";
 import { sendRegistrationEmail, sendApprovalEmail, sendRejectionEmail, sendPasswordResetEmail, sendOtpEmail } from "../utils/emailService.js";
 import { createAdminNotification } from "../utils/createNotification.js";
-import { recordSubmissionHistory, buildFieldDiffSnapshot } from "../utils/submissionReview.js";
+import {
+  recordSubmissionHistory,
+  buildFieldDiffSnapshot,
+  verifySubmissionResubmitToken,
+} from "../utils/submissionReview.js";
 
 // ---------------------------------------
 // Generate JWT Token
@@ -42,6 +54,106 @@ export const setAdminSessionCookie = (res, token) => {
   };
   res.cookie("token", token, cookieOptions);
   res.cookie("adminToken", token, cookieOptions);
+};
+
+const RESUBMIT_MODULE_CONFIG = {
+  job: { model: Job, ownerField: "postedBy", statusField: "status" },
+  mentor: { model: Mentor, ownerField: "user", statusField: "approvalStatus" },
+  event: { model: Event, ownerField: "organizer", statusField: "status" },
+  blog: { model: Blog, ownerField: "author", statusField: "status" },
+  group: { model: Group, ownerField: "creator", statusField: "status" },
+  forum: { model: Thread, ownerField: "author", statusField: "status" },
+  resource: { model: Resource, ownerField: "submittedBy", statusField: "status" },
+  gallery: { model: Gallery, ownerField: "uploadedBy", statusField: "status" },
+};
+
+// Resolve an authenticated, owner-verified resubmission deep-link token
+export const getResubmitRecord = async (req, res) => {
+  try {
+    const token = typeof req.query?.token === "string" ? req.query.token.trim() : "";
+    const expectedModule = typeof req.query?.module === "string" ? req.query.module.trim().toLowerCase() : "";
+
+    if (!token) {
+      return res.status(400).json({ success: false, message: "Resubmission token is required." });
+    }
+
+    let decoded;
+    try {
+      decoded = verifySubmissionResubmitToken(token);
+    } catch (err) {
+      return res.status(401).json({
+        success: false,
+        message: "This resubmission link is invalid or has expired. Please open your dashboard to check your submissions.",
+      });
+    }
+
+    if (expectedModule && decoded.module !== expectedModule) {
+      return res.status(400).json({
+        success: false,
+        message: "This resubmission link does not match this section.",
+      });
+    }
+
+    const config = RESUBMIT_MODULE_CONFIG[decoded.module];
+    if (!config) {
+      return res.status(400).json({ success: false, message: "Unsupported resubmission module." });
+    }
+
+    if (String(decoded.ownerId) !== String(req.user?._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied: you are not authorized to edit another user's submission.",
+      });
+    }
+
+    const record = await config.model.findById(decoded.recordId).lean();
+    if (!record) {
+      return res.status(404).json({ success: false, message: "Submission record not found." });
+    }
+
+    const ownerRef = record[config.ownerField];
+    const recordOwnerId = ownerRef && typeof ownerRef === "object" && ownerRef._id ? ownerRef._id : ownerRef;
+    if (!recordOwnerId || String(recordOwnerId) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied: only the original owner can edit and resubmit this submission.",
+      });
+    }
+
+    const currentStatus = record[config.statusField];
+    if (currentStatus === "resubmission_requested") {
+      return res.json({
+        success: true,
+        module: decoded.module,
+        eligible: true,
+        status: currentStatus,
+        record,
+      });
+    }
+
+    if (currentStatus === "pending" && (record.resubmissionCount > 0 || record.resubmittedAt)) {
+      return res.json({
+        success: true,
+        module: decoded.module,
+        eligible: false,
+        alreadyResubmitted: true,
+        status: currentStatus,
+        message: "Resubmitted – Pending Review. Admin is currently reviewing your updated submission.",
+        record,
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      module: decoded.module,
+      eligible: false,
+      status: currentStatus,
+      message: `This submission is currently "${currentStatus}" and does not require resubmission.`,
+    });
+  } catch (err) {
+    console.error("getResubmitRecord error:", err);
+    return res.status(500).json({ success: false, message: "Failed to verify resubmission link." });
+  }
 };
 
 export const clearSessionCookie = (res) => {

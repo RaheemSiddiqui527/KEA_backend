@@ -30,7 +30,17 @@ import {
   sendTestEmail as sendResendTestEmail
 } from "../utils/emailService.js";
 import { createUserNotification } from "../utils/createNotification.js";
-import { validateRequiredComment, recordSubmissionHistory } from "../utils/submissionReview.js";
+import {
+  validateRequiredComment,
+  recordSubmissionHistory,
+  signSubmissionResubmitToken,
+} from "../utils/submissionReview.js";
+
+const buildResubmitActionPath = (basePath, recordId, ownerId, module) => {
+  if (!recordId || !ownerId) return basePath;
+  const token = signSubmissionResubmitToken({ recordId, ownerId, module });
+  return `${basePath}?resubmitToken=${encodeURIComponent(token)}`;
+};
 
 
 const dashboardStats = async (req, res, next) => {
@@ -868,6 +878,7 @@ const resubmitJob = async (req, res, next) => {
     await job.save();
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const jobEditPath = buildResubmitActionPath("/dashboard/Jobs", job._id, job.postedBy?._id, "job");
     try {
       if (job.postedBy && job.postedBy.email) {
         await sendContentResubmissionEmail(
@@ -876,7 +887,7 @@ const resubmitJob = async (req, res, next) => {
           "Job Posting",
           job.title,
           comment,
-          `${frontendUrl}/dashboard/Jobs`
+          `${frontendUrl}${jobEditPath}`
         );
         await createUserNotification({
           userId: job.postedBy._id,
@@ -886,7 +897,7 @@ const resubmitJob = async (req, res, next) => {
           relatedId: job._id,
           relatedModel: "Job",
           priority: "high",
-          metadata: { adminComment: comment, link: "/dashboard/Jobs" }
+          metadata: { adminComment: comment, link: jobEditPath }
         });
       }
     } catch (err) {
@@ -1120,6 +1131,7 @@ const resubmitBlog = async (req, res, next) => {
     await blog.save();
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const blogEditPath = buildResubmitActionPath("/dashboard/blogs", blog._id, blog.author?._id, "blog");
     try {
       if (blog.author && blog.author.email) {
         await sendContentResubmissionEmail(
@@ -1128,7 +1140,7 @@ const resubmitBlog = async (req, res, next) => {
           "Blog Article",
           blog.title,
           comment,
-          `${frontendUrl}/dashboard/blogs`
+          `${frontendUrl}${blogEditPath}`
         );
         await createUserNotification({
           userId: blog.author._id,
@@ -1138,7 +1150,7 @@ const resubmitBlog = async (req, res, next) => {
           relatedId: blog._id,
           relatedModel: "Blog",
           priority: "high",
-          metadata: { adminComment: comment, link: "/dashboard/blogs" }
+          metadata: { adminComment: comment, link: blogEditPath }
         });
       }
     } catch (err) {
@@ -1309,6 +1321,7 @@ const resubmitEvent = async (req, res, next) => {
     await ev.save();
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const eventEditPath = buildResubmitActionPath("/dashboard/events", ev._id, ev.organizer?._id, "event");
     try {
       if (ev.organizer && ev.organizer.email) {
         await sendContentResubmissionEmail(
@@ -1317,7 +1330,7 @@ const resubmitEvent = async (req, res, next) => {
           "Event",
           ev.title,
           comment,
-          `${frontendUrl}/dashboard/events`
+          `${frontendUrl}${eventEditPath}`
         );
         await createUserNotification({
           userId: ev.organizer._id,
@@ -1327,7 +1340,7 @@ const resubmitEvent = async (req, res, next) => {
           relatedId: ev._id,
           relatedModel: "Event",
           priority: "high",
-          metadata: { adminComment: comment, link: "/dashboard/events" }
+          metadata: { adminComment: comment, link: eventEditPath }
         });
       }
     } catch (e) {
@@ -1362,7 +1375,15 @@ const getAllGallery = async (req, res, next) => {
     const query = {};
 
     if (category && category !== 'All photos') {
-      query.category = category;
+      if (category === 'Good Wishes & Testimonials') {
+        query.category = { $in: ['Good Wishes', 'Testimonials'] };
+      } else if (category.includes(',')) {
+        query.category = {
+          $in: category.split(',').map((c) => c.trim()).filter(Boolean),
+        };
+      } else {
+        query.category = category;
+      }
     }
 
     if (status === 'approved') {
@@ -1492,6 +1513,7 @@ const resubmitGallery = async (req, res, next) => {
     await item.save({ validateBeforeSave: false });
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const galleryEditPath = buildResubmitActionPath("/dashboard/gallery", item._id, item.uploadedBy?._id, "gallery");
     try {
       if (item.uploadedBy && item.uploadedBy.email) {
         await sendContentResubmissionEmail(
@@ -1500,7 +1522,7 @@ const resubmitGallery = async (req, res, next) => {
           'Gallery Item',
           item.title,
           comment,
-          `${frontendUrl}/gallery`
+          `${frontendUrl}${galleryEditPath}`
         );
         await createUserNotification({
           userId: item.uploadedBy._id,
@@ -1510,7 +1532,7 @@ const resubmitGallery = async (req, res, next) => {
           relatedId: item._id,
           relatedModel: 'Gallery',
           priority: 'high',
-          metadata: { adminComment: comment, link: '/gallery' },
+          metadata: { adminComment: comment, link: galleryEditPath },
         });
       }
     } catch (err) {
@@ -2167,6 +2189,7 @@ export const resubmitResource = async (req, res) => {
     await resource.save();
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const resourceEditPath = buildResubmitActionPath("/dashboard/knowledge", resource._id, resource.submittedBy?._id, "resource");
     try {
       if (resource.submittedBy && resource.submittedBy.email) {
         await sendContentResubmissionEmail(
@@ -2175,7 +2198,7 @@ export const resubmitResource = async (req, res) => {
           'Knowledge Hub Resource',
           resource.title,
           comment,
-          `${frontendUrl}/knowledge-hub`
+          `${frontendUrl}${resourceEditPath}`
         );
         await createUserNotification({
           userId: resource.submittedBy._id,
@@ -2185,7 +2208,7 @@ export const resubmitResource = async (req, res) => {
           relatedId: resource._id,
           relatedModel: 'Resource',
           priority: 'high',
-          metadata: { adminComment: comment, link: '/knowledge-hub' },
+          metadata: { adminComment: comment, link: resourceEditPath },
         });
       }
     } catch (notifyErr) {
@@ -2722,6 +2745,7 @@ const resubmitGroup = async (req, res, next) => {
     await group.save();
 
     const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const groupEditPath = buildResubmitActionPath("/dashboard/groups", group._id, group.creator?._id, "group");
     try {
       if (group.creator && group.creator.email) {
         await sendContentResubmissionEmail(
@@ -2730,7 +2754,7 @@ const resubmitGroup = async (req, res, next) => {
           'Group',
           group.name,
           comment,
-          `${frontendUrl}/groups`
+          `${frontendUrl}${groupEditPath}`
         );
         await createUserNotification({
           userId: group.creator._id,
@@ -2740,7 +2764,7 @@ const resubmitGroup = async (req, res, next) => {
           relatedId: group._id,
           relatedModel: 'Group',
           priority: 'high',
-          metadata: { adminComment: comment, link: '/groups' },
+          metadata: { adminComment: comment, link: groupEditPath },
         });
       }
     } catch (e) {

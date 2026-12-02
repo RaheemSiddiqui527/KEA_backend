@@ -208,8 +208,8 @@ export const getUserNotifications = async (req, res, next) => {
 // Mark notification as read
 export const markNotificationRead = async (req, res, next) => {
   try {
-    const notification = await Notification.findByIdAndUpdate(
-      req.params.id,
+    const notification = await Notification.findOneAndUpdate(
+      { _id: req.params.id, recipient: req.user._id },
       { read: true },
       { new: true }
     );
@@ -219,6 +219,47 @@ export const markNotificationRead = async (req, res, next) => {
     }
 
     res.json(notification);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Mark all notifications as read for current user
+export const markAllNotificationsRead = async (req, res, next) => {
+  try {
+    await Notification.updateMany(
+      { recipient: req.user._id, read: false },
+      { read: true }
+    );
+    res.json({ success: true, message: 'All notifications marked as read' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Delete single notification for current user
+export const deleteUserNotification = async (req, res, next) => {
+  try {
+    const notification = await Notification.findOneAndDelete({
+      _id: req.params.id,
+      recipient: req.user._id,
+    });
+
+    if (!notification) {
+      return res.status(404).json({ message: 'Notification not found' });
+    }
+
+    res.json({ success: true, message: 'Notification deleted' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// Clear all notifications for current user
+export const clearUserNotifications = async (req, res, next) => {
+  try {
+    await Notification.deleteMany({ recipient: req.user._id });
+    res.json({ success: true, message: 'All notifications cleared' });
   } catch (err) {
     next(err);
   }
@@ -772,6 +813,9 @@ export default {
   getRecentActivity,
   getUserNotifications,
   markNotificationRead,
+  markAllNotificationsRead,
+  deleteUserNotification,
+  clearUserNotifications,
   uploadResume,
   viewResume,
   getMyResumes,

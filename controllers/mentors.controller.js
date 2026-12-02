@@ -1,7 +1,7 @@
 import Mentor from '../models/mentor.models.js';
 import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
 import { sendContentApprovalEmail, sendContentRejectionEmail, sendContentResubmissionEmail } from '../utils/emailService.js';
-import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot } from '../utils/submissionReview.js';
+import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot, signSubmissionResubmitToken } from '../utils/submissionReview.js';
 
 const getMentorSnapshot = (mentor) => ({
   name: mentor.name,
@@ -523,8 +523,13 @@ export const resubmitMentor = async (req, res) => {
       const targetEmail = mentor.user?.email || mentor.contact?.email;
       const targetName = mentor.user?.name || mentor.name;
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+      const mentorEditPath = mentor.user?._id
+        ? `/dashboard/mentorship?resubmitToken=${encodeURIComponent(
+            signSubmissionResubmitToken({ recordId: mentor._id, ownerId: mentor.user._id, module: 'mentor' })
+          )}`
+        : '/dashboard/mentorship';
       if (targetEmail) {
-        await sendContentResubmissionEmail(targetEmail, targetName, 'Mentor Profile', mentor.title, comment, `${frontendUrl}/dashboard/mentorship`);
+        await sendContentResubmissionEmail(targetEmail, targetName, 'Mentor Profile', mentor.title, comment, `${frontendUrl}${mentorEditPath}`);
       }
       if (mentor.user?._id) {
         await createUserNotification({
@@ -535,7 +540,7 @@ export const resubmitMentor = async (req, res) => {
           relatedId: mentor._id,
           relatedModel: 'Mentor',
           priority: 'high',
-          metadata: { adminComment: comment, link: '/dashboard/mentorship' }
+          metadata: { adminComment: comment, link: mentorEditPath }
         });
       }
     } catch (e) {

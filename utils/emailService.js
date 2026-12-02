@@ -730,9 +730,10 @@ export const sendContentResubmissionEmail = async (userEmail, userName, contentT
         </div>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${targetUrl}" style="display: inline-block; background: #0D2847; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold;">
-            Edit & Resubmit in User Panel
+            Edit & Resubmit
           </a>
         </div>
+        <p style="font-size: 13px; color: #6b7280;">Clicking the button above will take you directly to your submission edit form after verifying your login. This secure link expires in 7 days.</p>
         <p>Best regards,<br/><strong>KEA Team</strong></p>
       </div>
     </div>

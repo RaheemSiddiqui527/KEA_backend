@@ -16,6 +16,9 @@ const {
   getRecentActivity,
   getUserNotifications,
   markNotificationRead,
+  markAllNotificationsRead,
+  deleteUserNotification,
+  clearUserNotifications,
   uploadResume,
   viewResume,
   streamResumeFile,
@@ -54,7 +57,10 @@ router.get('/dashboard/activity', getRecentActivity);
 
 // Notifications
 router.get('/notifications', getUserNotifications);
+router.patch('/notifications/read-all', markAllNotificationsRead);
 router.patch('/notifications/:id/read', markNotificationRead);
+router.delete('/notifications/:id', deleteUserNotification);
+router.delete('/notifications', clearUserNotifications);
 
 // Resumes
 router.post('/me/resumes', resumeUploadMiddleware, uploadResume);

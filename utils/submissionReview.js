@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import jwt from 'jsonwebtoken';
 
 const submissionHistoryEntrySchema = new mongoose.Schema(
   {
@@ -165,4 +166,37 @@ export const buildFieldDiffSnapshot = (beforeObj = {}, afterObj = {}) => {
     }
   }
   return { previous, updated };
+};
+
+export const signSubmissionResubmitToken = ({ recordId, ownerId, module }) => {
+  if (!recordId || !ownerId || !module) {
+    throw new Error('recordId, ownerId, and module are required to sign a resubmission token');
+  }
+  return jwt.sign(
+    {
+      recordId: String(recordId),
+      ownerId: String(ownerId),
+      module: String(module).trim().toLowerCase(),
+      purpose: 'submission_resubmit',
+    },
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.RESUBMIT_TOKEN_EXPIRES_IN || '7d' }
+  );
+};
+
+export const verifySubmissionResubmitToken = (token) => {
+  if (!token || typeof token !== 'string') {
+    throw new Error('Resubmission token is required');
+  }
+  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  if (
+    !decoded ||
+    decoded.purpose !== 'submission_resubmit' ||
+    !decoded.recordId ||
+    !decoded.ownerId ||
+    !decoded.module
+  ) {
+    throw new Error('Invalid resubmission token payload');
+  }
+  return decoded;
 };

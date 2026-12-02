@@ -1,7 +1,7 @@
 import Thread from '../models/thread.models.js';
 import { createAdminNotification, createUserNotification } from '../utils/createNotification.js';
 import { sendContentApprovalEmail, sendContentRejectionEmail, sendContentResubmissionEmail } from '../utils/emailService.js';
-import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot } from '../utils/submissionReview.js';
+import { validateRequiredComment, recordSubmissionHistory, buildFieldDiffSnapshot, signSubmissionResubmitToken } from '../utils/submissionReview.js';
 
 const getThreadSnapshot = (t) => ({
   title: t.title,
@@ -322,8 +322,13 @@ export const requestResubmitThread = async (req, res) => {
     await thread.save();
 
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const forumEditPath = thread.author?._id
+      ? `/dashboard/forums?resubmitToken=${encodeURIComponent(
+          signSubmissionResubmitToken({ recordId: thread._id, ownerId: thread.author._id, module: 'forum' })
+        )}`
+      : '/dashboard/forums';
     if (thread.author?.email) {
-      sendContentResubmissionEmail(thread.author.email, thread.author.name, 'Forum Thread', thread.title, comment, `${frontendUrl}/dashboard/forums`).catch(() => {});
+      sendContentResubmissionEmail(thread.author.email, thread.author.name, 'Forum Thread', thread.title, comment, `${frontendUrl}${forumEditPath}`).catch(() => {});
     }
     if (thread.author?._id) {
       await createUserNotification({
@@ -334,7 +339,7 @@ export const requestResubmitThread = async (req, res) => {
         relatedId: thread._id,
         relatedModel: 'Thread',
         priority: 'high',
-        metadata: { adminComment: comment, link: '/dashboard/forums' }
+        metadata: { adminComment: comment, link: forumEditPath }
       });
     }
 
